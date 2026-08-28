@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """
 Analyse trial CSV data from scout_mission.py evaluation runs.
-
-Reads all CSVs from trial_results/, computes summary statistics,
-and generates tables and charts for the FYP report.
+Produces summary tables, bar charts, and CSVs for the FYP report.
 
 Usage:
   python3 analyse_trials.py [trial_results_dir] [output_dir]
-  Defaults: trial_results/ and analysis_output/
 """
 
 import csv
@@ -19,15 +16,15 @@ try:
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
+    import numpy as np
     HAS_MATPLOTLIB = True
 except ImportError:
     HAS_MATPLOTLIB = False
-    print('[warn] matplotlib not installed. Tables will be printed but no charts generated.')
+    print('[warn] matplotlib not installed. No charts generated.')
     print('       Install with: pip install matplotlib --break-system-packages')
 
 
 def load_trials(trial_dir):
-    """Load all CSV files grouped by scenario."""
     scenarios = {'baseline': [], 'deadman': [], 'obstacle': []}
     for fname in sorted(os.listdir(trial_dir)):
         if not fname.endswith('.csv'):
@@ -46,7 +43,6 @@ def load_trials(trial_dir):
 
 
 def parse_float(val):
-    """Safely parse a float from CSV, returning None for empty/invalid."""
     if val is None or val.strip() == '':
         return None
     try:
@@ -56,7 +52,6 @@ def parse_float(val):
 
 
 def analyse_scenario(name, trials):
-    """Compute summary statistics for one scenario."""
     nav_waypoints = []
     nav_succeeded = []
     nav_failed = []
@@ -64,15 +59,17 @@ def analyse_scenario(name, trials):
     stop_latencies = []
     resume_latencies = []
     deadman_latencies = []
+    # Per-trial stop/resume for bar charts
+    per_trial_stop = []
+    per_trial_resume = []
 
     for trial in trials:
         rows = trial['rows']
         wp_rows = [r for r in rows if r['status'] in ('SUCCEEDED', 'FAILED', 'CANCELED')]
         succeeded = sum(1 for r in wp_rows if r['status'] == 'SUCCEEDED')
         failed = sum(1 for r in wp_rows if r['status'] in ('FAILED', 'CANCELED'))
-        total_wp = len(wp_rows)
 
-        nav_waypoints.append(total_wp)
+        nav_waypoints.append(len(wp_rows))
         nav_succeeded.append(succeeded)
         nav_failed.append(failed)
 
@@ -81,17 +78,27 @@ def analyse_scenario(name, trials):
         if durations:
             mission_times.append(sum(durations))
 
+        trial_stops = []
+        trial_resumes = []
         for r in rows:
             sl = parse_float(r.get('stop_latency_s', ''))
             if sl is not None:
                 stop_latencies.append(sl)
+                trial_stops.append(sl)
             rl = parse_float(r.get('resume_latency_s', ''))
             if rl is not None:
                 resume_latencies.append(rl)
+                trial_resumes.append(rl)
             if r['status'] == 'DEADMAN_TRIGGERED':
                 dl = parse_float(r.get('stop_latency_s', ''))
                 if dl is not None:
                     deadman_latencies.append(dl)
+
+        # Average per trial (for bar charts)
+        if trial_stops:
+            per_trial_stop.append(statistics.mean(trial_stops) * 1000)
+        if trial_resumes:
+            per_trial_resume.append(statistics.mean(trial_resumes) * 1000)
 
     result = {
         'scenario': name,
@@ -104,6 +111,8 @@ def analyse_scenario(name, trials):
         'stop_latencies': stop_latencies,
         'resume_latencies': resume_latencies,
         'deadman_latencies': deadman_latencies,
+        'per_trial_stop': per_trial_stop,
+        'per_trial_resume': per_trial_resume,
     }
 
     if mission_times:
@@ -127,13 +136,11 @@ def analyse_scenario(name, trials):
 
 
 def print_summary(results):
-    """Print formatted summary tables."""
     print()
     print('=' * 70)
     print('EVALUATION SUMMARY')
     print('=' * 70)
 
-    # Navigation success table
     print()
     print('Table 1: Navigation Success Rate')
     print('-' * 55)
@@ -149,7 +156,6 @@ def print_summary(results):
           f'{total_ok:<10} {total_ok/total_wp*100:.1f}%')
     print()
 
-    # Mission time table
     print('Table 2: Mission Completion Time (seconds)')
     print('-' * 45)
     print(f'{"Scenario":<15} {"Mean":<10} {"Std Dev":<10}')
@@ -160,7 +166,6 @@ def print_summary(results):
         print(f'{r["scenario"]:<15} {mean:<10.1f} {std:<10.1f}')
     print()
 
-    # Stop latency table
     print('Table 3: Mode Switch Stop Latency (ms)')
     print('-' * 60)
     print(f'{"Scenario":<15} {"N":<5} {"Mean":<10} {"Median":<10} {"Min":<10} {"Max":<10}')
@@ -173,7 +178,6 @@ def print_summary(results):
                   f'{r["stop_latency_max"]*1000:<10.2f}')
     print()
 
-    # Resume latency table
     print('Table 4: Mode Switch Resume Latency (ms)')
     print('-' * 60)
     print(f'{"Scenario":<15} {"N":<5} {"Mean":<10} {"Median":<10} {"Min":<10} {"Max":<10}')
@@ -186,7 +190,6 @@ def print_summary(results):
                   f'{r["resume_latency_max"]*1000:<10.1f}')
     print()
 
-    # Dead-man latency table
     deadman = [r for r in results if r['deadman_latencies']]
     if deadman:
         r = deadman[0]
@@ -199,97 +202,170 @@ def print_summary(results):
         print(f'  Max:    {max(r["deadman_latencies"])*1000:.1f} ms')
         print()
 
-    # Arbitration success
     total_mode_tests = sum(len(r['stop_latencies']) for r in results)
     print(f'Mode Arbitration Tests: {total_mode_tests}/{total_mode_tests} succeeded (100%)')
     print()
 
 
 def generate_charts(results, output_dir):
-    """Generate charts for the report."""
     if not HAS_MATPLOTLIB:
         return
 
     os.makedirs(output_dir, exist_ok=True)
+    plt.rcParams['font.family'] = 'serif'
+    plt.rcParams['font.size'] = 11
 
-    # Chart 1: Stop latency comparison across scenarios
+    # Chart 1: Stop latency bar chart (mean with std dev error bars) per scenario
     fig, ax = plt.subplots(figsize=(8, 5))
-    scenario_names = []
-    scenario_data = []
-    for r in results:
-        if r['stop_latencies']:
-            scenario_names.append(r['scenario'].capitalize())
-            scenario_data.append([x * 1000 for x in r['stop_latencies']])
-    if scenario_data:
-        ax.boxplot(scenario_data, labels=scenario_names)
-        ax.set_ylabel('Stop Latency (ms)')
-        ax.set_title('Mode Switch Stop Latency by Scenario')
-        ax.grid(True, alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(os.path.join(output_dir, 'stop_latency_boxplot.png'), dpi=150)
-        plt.close()
-        print(f'  Saved: stop_latency_boxplot.png')
+    scenarios_with_stop = [r for r in results if r['stop_latencies']]
+    names = [r['scenario'].capitalize() for r in scenarios_with_stop]
+    means = [r['stop_latency_mean'] * 1000 for r in scenarios_with_stop]
+    stds = [statistics.stdev([x*1000 for x in r['stop_latencies']]) if len(r['stop_latencies']) > 1 else 0 for r in scenarios_with_stop]
+    medians = [r['stop_latency_median'] * 1000 for r in scenarios_with_stop]
 
-    # Chart 2: Resume latency comparison
+    x = range(len(names))
+    bars = ax.bar(x, means, color=['#3498db', '#e74c3c', '#2ecc71'], edgecolor='black',
+                  linewidth=0.8, yerr=stds, capsize=8, error_kw={'linewidth': 1.5})
+
+    # Mark median with a horizontal line on each bar
+    for i, med in enumerate(medians):
+        ax.hlines(med, i - 0.3, i + 0.3, colors='black', linewidth=2, linestyle='--')
+
+    ax.set_ylabel('Stop Latency (ms)')
+    ax.set_title('Mode Switch Stop Latency by Scenario')
+    ax.set_xticks(x)
+    ax.set_xticklabels(names)
+    ax.legend(['Median', 'Mean +/- Std Dev'], loc='upper left')
+    ax.grid(True, alpha=0.3, axis='y')
+
+    for i, (m, s) in enumerate(zip(means, stds)):
+        ax.text(i, m + s + max(means) * 0.03, f'{m:.1f}', ha='center', va='bottom', fontsize=10)
+
+    plt.tight_layout()
+    plt.savefig(os.path.join(output_dir, 'stop_latency_bar.png'), dpi=150)
+    plt.close()
+    print(f'  Saved: stop_latency_bar.png')
+
+    # Chart 2: Resume latency bar chart per scenario
     fig, ax = plt.subplots(figsize=(8, 5))
-    scenario_names = []
-    scenario_data = []
-    for r in results:
-        if r['resume_latencies']:
-            scenario_names.append(r['scenario'].capitalize())
-            scenario_data.append([x * 1000 for x in r['resume_latencies']])
-    if scenario_data:
-        ax.boxplot(scenario_data, labels=scenario_names)
-        ax.set_ylabel('Resume Latency (ms)')
-        ax.set_title('Mode Switch Resume Latency by Scenario')
-        ax.grid(True, alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(os.path.join(output_dir, 'resume_latency_boxplot.png'), dpi=150)
-        plt.close()
-        print(f'  Saved: resume_latency_boxplot.png')
+    scenarios_with_resume = [r for r in results if r['resume_latencies']]
+    names = [r['scenario'].capitalize() for r in scenarios_with_resume]
+    means = [r['resume_latency_mean'] * 1000 for r in scenarios_with_resume]
+    stds = [statistics.stdev([x*1000 for x in r['resume_latencies']]) if len(r['resume_latencies']) > 1 else 0 for r in scenarios_with_resume]
+    medians = [r['resume_latency_median'] * 1000 for r in scenarios_with_resume]
+
+    x = range(len(names))
+    bars = ax.bar(x, means, color=['#3498db', '#2ecc71'], edgecolor='black',
+                  linewidth=0.8, yerr=stds, capsize=8, error_kw={'linewidth': 1.5})
+
+    for i, med in enumerate(medians):
+        ax.hlines(med, i - 0.3, i + 0.3, colors='black', linewidth=2, linestyle='--')
+
+    ax.set_ylabel('Resume Latency (ms)')
+    ax.set_title('Mode Switch Resume Latency by Scenario')
+    ax.set_xticks(x)
+    ax.set_xticklabels(names)
+    ax.legend(['Median', 'Mean +/- Std Dev'], loc='upper left')
+    ax.grid(True, alpha=0.3, axis='y')
+
+    for i, (m, s) in enumerate(zip(means, stds)):
+        ax.text(i, m + s + max(means) * 0.03, f'{m:.1f}', ha='center', va='bottom', fontsize=10)
+
+    plt.tight_layout()
+    plt.savefig(os.path.join(output_dir, 'resume_latency_bar.png'), dpi=150)
+    plt.close()
+    print(f'  Saved: resume_latency_bar.png')
 
     # Chart 3: Navigation success rate bar chart
     fig, ax = plt.subplots(figsize=(8, 5))
     names = [r['scenario'].capitalize() for r in results]
     rates = [r['nav_success_rate'] for r in results]
-    colors = ['#2ecc71' if r >= 90 else '#f39c12' if r >= 70 else '#e74c3c' for r in rates]
-    bars = ax.bar(names, rates, color=colors, edgecolor='black', linewidth=0.5)
+    colors = ['#2ecc71' if rt >= 90 else '#f39c12' if rt >= 70 else '#e74c3c' for rt in rates]
+    bars = ax.bar(names, rates, color=colors, edgecolor='black', linewidth=0.8)
     ax.set_ylabel('Success Rate (%)')
     ax.set_title('Navigation Success Rate by Scenario')
     ax.set_ylim(0, 110)
     for bar, rate in zip(bars, rates):
         ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 2,
-                f'{rate:.1f}%', ha='center', va='bottom', fontsize=11)
+                f'{rate:.1f}%', ha='center', va='bottom', fontsize=12, fontweight='bold')
     ax.grid(True, alpha=0.3, axis='y')
     plt.tight_layout()
     plt.savefig(os.path.join(output_dir, 'nav_success_rate.png'), dpi=150)
     plt.close()
     print(f'  Saved: nav_success_rate.png')
 
-    # Chart 4: Dead-man latency distribution
+    # Chart 4: Dead-man latency per trial bar chart
     deadman = [r for r in results if r['deadman_latencies']]
     if deadman:
         fig, ax = plt.subplots(figsize=(8, 5))
         latencies = [x * 1000 for x in deadman[0]['deadman_latencies']]
-        ax.bar(range(1, len(latencies) + 1), latencies, color='#3498db',
-               edgecolor='black', linewidth=0.5)
-        ax.axhline(y=500, color='red', linestyle='--', label='Design target (500ms)')
-        ax.set_xlabel('Trial')
+        trial_nums = range(1, len(latencies) + 1)
+        colors = ['#e74c3c' if l > 500 else '#3498db' for l in latencies]
+        ax.bar(trial_nums, latencies, color=colors, edgecolor='black', linewidth=0.5)
+        ax.axhline(y=500, color='red', linestyle='--', linewidth=1.5, label='Design target (500 ms)')
+        ax.set_xlabel('Trial Number')
         ax.set_ylabel('Response Time (ms)')
-        ax.set_title('Dead-Man Timeout Response Time')
+        ax.set_title('Dead-Man Timeout Response Time Per Trial')
+        ax.set_xticks(list(trial_nums))
         ax.legend()
         ax.grid(True, alpha=0.3, axis='y')
+
+        # Add value labels on bars above 100ms
+        for i, l in enumerate(latencies):
+            if l > 100:
+                ax.text(i + 1, l + max(latencies) * 0.02, f'{l:.0f}',
+                        ha='center', va='bottom', fontsize=8)
+
         plt.tight_layout()
         plt.savefig(os.path.join(output_dir, 'deadman_latency.png'), dpi=150)
         plt.close()
         print(f'  Saved: deadman_latency.png')
 
+    # Chart 5: Per-trial stop latency across all scenarios
+    fig, ax = plt.subplots(figsize=(10, 5))
+    offset = 0
+    colors_map = {'baseline': '#3498db', 'deadman': '#e74c3c', 'obstacle': '#2ecc71'}
+    for r in results:
+        if r['per_trial_stop']:
+            n = len(r['per_trial_stop'])
+            x = range(offset + 1, offset + n + 1)
+            ax.bar(x, r['per_trial_stop'], color=colors_map.get(r['scenario'], '#999'),
+                   edgecolor='black', linewidth=0.3, label=r['scenario'].capitalize())
+            offset += n + 1  # gap between scenarios
+
+    ax.set_ylabel('Mean Stop Latency per Trial (ms)')
+    ax.set_title('Stop Latency Across All 60 Trials')
+    ax.legend()
+    ax.grid(True, alpha=0.3, axis='y')
+    plt.tight_layout()
+    plt.savefig(os.path.join(output_dir, 'stop_latency_all_trials.png'), dpi=150)
+    plt.close()
+    print(f'  Saved: stop_latency_all_trials.png')
+
+    # Chart 6: Per-trial resume latency
+    fig, ax = plt.subplots(figsize=(10, 5))
+    offset = 0
+    for r in results:
+        if r['per_trial_resume']:
+            n = len(r['per_trial_resume'])
+            x = range(offset + 1, offset + n + 1)
+            ax.bar(x, r['per_trial_resume'], color=colors_map.get(r['scenario'], '#999'),
+                   edgecolor='black', linewidth=0.3, label=r['scenario'].capitalize())
+            offset += n + 1
+
+    ax.set_ylabel('Mean Resume Latency per Trial (ms)')
+    ax.set_title('Resume Latency Across All Trials')
+    ax.legend()
+    ax.grid(True, alpha=0.3, axis='y')
+    plt.tight_layout()
+    plt.savefig(os.path.join(output_dir, 'resume_latency_all_trials.png'), dpi=150)
+    plt.close()
+    print(f'  Saved: resume_latency_all_trials.png')
+
 
 def save_combined_csv(results, scenarios, output_dir):
-    """Save a combined CSV with all trial data and summary stats."""
     os.makedirs(output_dir, exist_ok=True)
 
-    # Combined raw data
     outpath = os.path.join(output_dir, 'all_trials_combined.csv')
     with open(outpath, 'w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=[
@@ -300,7 +376,6 @@ def save_combined_csv(results, scenarios, output_dir):
         for scenario_name, trials in scenarios.items():
             for trial in trials:
                 for row in trial['rows']:
-                    row['trial_file'] = trial['file']
                     writer.writerow({
                         'trial_file': trial['file'],
                         'scenario': row.get('scenario', scenario_name),
@@ -316,7 +391,6 @@ def save_combined_csv(results, scenarios, output_dir):
                     })
     print(f'  Saved: all_trials_combined.csv')
 
-    # Summary stats CSV
     outpath = os.path.join(output_dir, 'summary_stats.csv')
     with open(outpath, 'w', newline='') as f:
         writer = csv.writer(f)
