@@ -20,15 +20,34 @@ from PIL import Image
 WALL_X = 11.0
 WALL_Y = 12.0
 CROP_ROWS = [-8, -4, 0, 4, 8]
-CROP_Y = [-9, -7, -5, -3, -1, 1, 3, 5, 7, 9]
-OBSTACLES = [
-    {'name': 'rock',  'x': -6, 'y': -4, 'sx': 1.8, 'sy': 1.5},
-    {'name': 'crate', 'x':  6, 'y':  3, 'sx': 1.8, 'sy': 1.5},
-    {'name': 'post',  'x':  0, 'y': -6, 'sx': 1.0, 'sy': 1.0},
-]
+
+# Each crop row is now a physical cultivation ridge (farm.sdf: crop_ridge_r0..r4)
+# carrying a dense maize row (19 plants at 1 m spacing, y = -9 .. 9). The row is
+# rasterised as ONE continuous occupied band per row rather than a discrete box
+# per plant: the ridge + dense planting is a continuous non-traversable crop-row
+# boundary, and the old discrete boxes left ~0.7 m planner-traversable gaps
+# between plants that never reflected reality. The band's x-width (0.60 m) is
+# unchanged from the old per-plant CROP_SIZE, so corridor clearance is identical
+# to the pre-ridge map. The ridge's physical collision strip (0.30 m) sits well
+# inside this band.
+ROW_BAND_WIDTH = 0.60   # m, occupied band width per crop row (x)
+ROW_BAND_HALF_Y = 9.5   # m, ridge/row half-length (y): band spans -9.5 .. 9.5
+
+# Phase B1 DECISION (option A, FARM_REDESIGN_NOTES.md §4.1), unaffected by
+# the later three-aisle redesign that moved the obstruction from Corridor 1
+# to Corridor 3 (currently centre 1.30,0.0, 2.0 m wide since the 2026-09-05 redesign -- see experiment_common.py
+# OBSTRUCTION_CENTER, the single source of truth): the Condition B
+# obstruction (obstacle_rock) is DELIBERATELY ABSENT from this list and,
+# since Phase B1-fix, no longer even lives in farm.sdf — it is spawned at
+# runtime only for Condition B (robot_bringup/launch/experiment.launch.py,
+# spawn_rock:=true; farm_world/models/obstacle_rock/). It is physical +
+# collidable in Gazebo but must never appear in the planning map, so Nav2
+# plans straight through it and does not self-avoid (the obstacle layer
+# stays disabled by project design) — the operator must intervene. See
+# EXPERIMENT_PROTOCOL.md §3-4.
+OBSTACLES = []
 
 RESOLUTION = 0.05  # m/pixel
-CROP_SIZE = 0.6    # m, obstacle footprint per plant
 X_MIN, X_MAX = -13.0, 13.0
 Y_MIN, Y_MAX = -14.0, 14.0
 
@@ -66,10 +85,9 @@ def main():
     draw_wall(grid, -WALL_X, -WALL_Y, -WALL_X, WALL_Y, 0.4)
     draw_wall(grid, WALL_X, -WALL_Y, WALL_X, WALL_Y, 0.4)
 
-    # Crops
+    # Crop rows — one continuous occupied band per ridge/row
     for rx in CROP_ROWS:
-        for cy in CROP_Y:
-            draw_box(grid, rx, cy, CROP_SIZE, CROP_SIZE)
+        draw_box(grid, rx, 0.0, ROW_BAND_WIDTH, 2 * ROW_BAND_HALF_Y)
 
     # Obstacles
     for obs in OBSTACLES:

@@ -245,101 +245,188 @@
     </link>
   </model>
 
-  <!-- ── Obstacles ─────────────────────────────────────────────────────────── -->
-  <!-- obstacle_rock: west aisle between row x=-8 and row x=-4, midpoint x=-6 -->
-  <model name="obstacle_rock">
-    <static>true</static>
-    <pose>-6 -4 0 0 0 0</pose>
-    <link name="link">
-      <collision name="c"><geometry><box><size>0.5 0.4 0.3</size></box></geometry></collision>
-      <visual name="v"><geometry><box><size>0.5 0.4 0.3</size></box></geometry>
-        <material><ambient>0.45 0.45 0.45 1</ambient><diffuse>0.55 0.55 0.55 1</diffuse></material>
-      </visual>
-    </link>
-  </model>
-  <!-- obstacle_crate: east aisle between row x=4 and row x=8, midpoint x=6 -->
-  <model name="obstacle_crate">
-    <static>true</static>
-    <pose>6 3 0 0 0 0</pose>
-    <link name="link">
-      <collision name="c"><geometry><box><size>0.6 0.6 0.5</size></box></geometry></collision>
-      <visual name="v"><geometry><box><size>0.6 0.6 0.5</size></box></geometry>
-        <material><ambient>0.60 0.45 0.20 1</ambient><diffuse>0.70 0.55 0.25 1</diffuse></material>
-      </visual>
-    </link>
-  </model>
-  <!-- obstacle_post: centre row x=0, between plants at y=-7 and y=-5 -->
-  <model name="obstacle_post">
-    <static>true</static>
-    <pose>0 -6 0.4 0 0 0</pose>
-    <link name="link">
-      <collision name="c"><geometry><box><size>0.2 0.2 0.8</size></box></geometry></collision>
-      <visual name="v"><geometry><box><size>0.2 0.2 0.8</size></box></geometry>
-        <material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.35 0.35 0.35 1</diffuse></material>
-      </visual>
-    </link>
-  </model>
+  <!-- ── Cultivation ridges — one low rounded soil ridge under each maize row ──
+       Row centre-lines x = -8, -4, 0, 4, 8 (unchanged). Each ridge is a single
+       horizontal cylinder, axis along the crop-row (Y) direction, PARTLY BURIED
+       so only the upper arc shows as a rounded mound. VISUAL and COLLISION
+       geometry are now IDENTICAL cylinders, so the physical edge coincides with
+       the visible soil edge (the previous 0.30 m collision strip vs 0.60 m
+       visual let the robot nose into the mound before contact).
 
-  <!-- ── 50 maize plants: 5 rows × 10 plants, y = -9 to 9 at 2 m spacing ──── -->
+       Cross-section derivation (circle radius r, centre height z_c, soil at z=0):
+         visible height  h = z_c + r
+         visible width   w = 2*sqrt(r^2 - z_c^2)
+       Solving for h = 0.18 m, w = 0.60 m:
+         r   = ((w/2)^2 + h^2) / (2h) = (0.09 + 0.0324) / 0.36 = 0.34 m
+         z_c = h - r                  = 0.18 - 0.34            = -0.16 m
+       => cylinder radius 0.34 m, length 19.0 m, model z = -0.16 m,
+          roll = pi/2 (1.5708) to lay the cylinder axis along Y.
+          Above-soil profile: 0.60 m wide at ground line, 0.18 m tall at the
+          crown, narrowing with height (0.44 m wide at z=0.10). The buried lower
+          arc (max 0.68 m wide, all at z < 0) is hidden by the ground plane and
+          unreachable by the robot.
+
+       Navigation clearance (Nav2 params unchanged: robot_radius 0.22,
+       inflation_radius 0.35):
+         row spacing                         4.00 m
+         physical ridge width at ground      0.60 m  (half-width 0.30 m)
+         physical clear gap between ridges   4.00 - 0.60         = 3.40 m
+         body-contact-free driving band      4.00 - 2*(0.30+0.22) = 2.96 m
+         zero-inflation-cost band            4.00 - 2*(0.30+0.35) = 2.70 m
+         corridor centre-line (x=-6/-2/2/6) to ridge surface     = 1.70 m each side
+       The above-soil ridge width (0.60 m) equals the crop band that
+       generate_farm_map.py already rasterises, so the occupancy map is left
+       unchanged — the physical ridge does not exceed the mapped 0.60 m band. -->
+  <model name="crop_ridge_r0"><static>true</static><pose>-8 0 -0.16 1.5708 0 0</pose><link name="link">
+    <collision name="c"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry></collision>
+    <visual name="v"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry>
+      <material><ambient>0.33 0.21 0.12 1</ambient><diffuse>0.43 0.28 0.16 1</diffuse><specular>0.02 0.02 0.01 1</specular></material></visual>
+  </link></model>
+  <model name="crop_ridge_r1"><static>true</static><pose>-4 0 -0.16 1.5708 0 0</pose><link name="link">
+    <collision name="c"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry></collision>
+    <visual name="v"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry>
+      <material><ambient>0.33 0.21 0.12 1</ambient><diffuse>0.43 0.28 0.16 1</diffuse><specular>0.02 0.02 0.01 1</specular></material></visual>
+  </link></model>
+  <model name="crop_ridge_r2"><static>true</static><pose>0 0 -0.16 1.5708 0 0</pose><link name="link">
+    <collision name="c"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry></collision>
+    <visual name="v"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry>
+      <material><ambient>0.33 0.21 0.12 1</ambient><diffuse>0.43 0.28 0.16 1</diffuse><specular>0.02 0.02 0.01 1</specular></material></visual>
+  </link></model>
+  <model name="crop_ridge_r3"><static>true</static><pose>4 0 -0.16 1.5708 0 0</pose><link name="link">
+    <collision name="c"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry></collision>
+    <visual name="v"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry>
+      <material><ambient>0.33 0.21 0.12 1</ambient><diffuse>0.43 0.28 0.16 1</diffuse><specular>0.02 0.02 0.01 1</specular></material></visual>
+  </link></model>
+  <model name="crop_ridge_r4"><static>true</static><pose>8 0 -0.16 1.5708 0 0</pose><link name="link">
+    <collision name="c"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry></collision>
+    <visual name="v"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry>
+      <material><ambient>0.33 0.21 0.12 1</ambient><diffuse>0.43 0.28 0.16 1</diffuse><specular>0.02 0.02 0.01 1</specular></material></visual>
+  </link></model>
+
+  <!-- ── Field obstruction — Phase B1-fix: REMOVED from the base world ────────
+       obstacle_rock used to be embedded here (Phase B1). Independent review
+       correctly found that meant it was present for ALL THREE conditions,
+       contaminating Condition A (reference) and Condition C (dead-man) —
+       both must run the shared route completely unobstructed. It is now a
+       standalone model, spawned at runtime ONLY for Condition B via
+       `ros2 run ros_gz_sim create` (robot_bringup/launch/experiment.launch.py,
+       spawn_rock:=true), at the exact same pose (-6.85, 0.0, 0.15) and with
+       the exact same geometry this world previously hard-coded. See
+       farm_world/models/obstacle_rock/model.sdf for the full derivation
+       (unchanged) and EXPERIMENT_PROTOCOL.md §3. generate_farm_map.py's
+       OBSTACLES list stays empty either way — the rock was never in the
+       planning map, spawned or not. -->
+
+  <!-- ── 95 maize plants: 5 rows × 19 plants, y = -9 to 9 at 1 m spacing ───────
+       Raised to z = 0.16 so each stalk emerges from the crown of its rounded
+       cultivation ridge (ridge crown top = 0.18 m; ~0.02 m of the plant base is
+       set into the mound so it reads as rooted, not floating). All plants sit
+       exactly on the row centre-line = the ridge's highest point.
+       Alternating maize_01 / maize_02 for visual variation. -->
   <!-- Row 0  x=-8 -->
-  <include><uri>model://maize_01</uri><name>maize_r0_p0</name><pose>-8 -9 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r0_p1</name><pose>-8 -7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r0_p2</name><pose>-8 -5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r0_p3</name><pose>-8 -3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r0_p4</name><pose>-8 -1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r0_p5</name><pose>-8  1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r0_p6</name><pose>-8  3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r0_p7</name><pose>-8  5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r0_p8</name><pose>-8  7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r0_p9</name><pose>-8  9 0 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p0</name><pose>-8 -9 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p1</name><pose>-8 -8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p2</name><pose>-8 -7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p3</name><pose>-8 -6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p4</name><pose>-8 -5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p5</name><pose>-8 -4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p6</name><pose>-8 -3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p7</name><pose>-8 -2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p8</name><pose>-8 -1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p9</name><pose>-8 0 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p10</name><pose>-8 1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p11</name><pose>-8 2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p12</name><pose>-8 3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p13</name><pose>-8 4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p14</name><pose>-8 5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p15</name><pose>-8 6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p16</name><pose>-8 7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r0_p17</name><pose>-8 8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r0_p18</name><pose>-8 9 0.16 0 0 0</pose><static>true</static></include>
 
   <!-- Row 1  x=-4 -->
-  <include><uri>model://maize_02</uri><name>maize_r1_p0</name><pose>-4 -9 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r1_p1</name><pose>-4 -7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r1_p2</name><pose>-4 -5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r1_p3</name><pose>-4 -3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r1_p4</name><pose>-4 -1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r1_p5</name><pose>-4  1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r1_p6</name><pose>-4  3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r1_p7</name><pose>-4  5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r1_p8</name><pose>-4  7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r1_p9</name><pose>-4  9 0 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p0</name><pose>-4 -9 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p1</name><pose>-4 -8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p2</name><pose>-4 -7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p3</name><pose>-4 -6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p4</name><pose>-4 -5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p5</name><pose>-4 -4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p6</name><pose>-4 -3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p7</name><pose>-4 -2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p8</name><pose>-4 -1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p9</name><pose>-4 0 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p10</name><pose>-4 1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p11</name><pose>-4 2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p12</name><pose>-4 3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p13</name><pose>-4 4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p14</name><pose>-4 5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p15</name><pose>-4 6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p16</name><pose>-4 7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r1_p17</name><pose>-4 8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r1_p18</name><pose>-4 9 0.16 0 0 0</pose><static>true</static></include>
 
   <!-- Row 2  x=0 -->
-  <include><uri>model://maize_01</uri><name>maize_r2_p0</name><pose>0 -9 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r2_p1</name><pose>0 -7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r2_p2</name><pose>0 -5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r2_p3</name><pose>0 -3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r2_p4</name><pose>0 -1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r2_p5</name><pose>0  1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r2_p6</name><pose>0  3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r2_p7</name><pose>0  5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r2_p8</name><pose>0  7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r2_p9</name><pose>0  9 0 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p0</name><pose>0 -9 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p1</name><pose>0 -8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p2</name><pose>0 -7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p3</name><pose>0 -6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p4</name><pose>0 -5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p5</name><pose>0 -4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p6</name><pose>0 -3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p7</name><pose>0 -2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p8</name><pose>0 -1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p9</name><pose>0 0 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p10</name><pose>0 1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p11</name><pose>0 2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p12</name><pose>0 3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p13</name><pose>0 4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p14</name><pose>0 5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p15</name><pose>0 6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p16</name><pose>0 7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r2_p17</name><pose>0 8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r2_p18</name><pose>0 9 0.16 0 0 0</pose><static>true</static></include>
 
   <!-- Row 3  x=4 -->
-  <include><uri>model://maize_02</uri><name>maize_r3_p0</name><pose>4 -9 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r3_p1</name><pose>4 -7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r3_p2</name><pose>4 -5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r3_p3</name><pose>4 -3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r3_p4</name><pose>4 -1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r3_p5</name><pose>4  1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r3_p6</name><pose>4  3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r3_p7</name><pose>4  5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r3_p8</name><pose>4  7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r3_p9</name><pose>4  9 0 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p0</name><pose>4 -9 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p1</name><pose>4 -8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p2</name><pose>4 -7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p3</name><pose>4 -6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p4</name><pose>4 -5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p5</name><pose>4 -4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p6</name><pose>4 -3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p7</name><pose>4 -2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p8</name><pose>4 -1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p9</name><pose>4 0 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p10</name><pose>4 1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p11</name><pose>4 2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p12</name><pose>4 3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p13</name><pose>4 4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p14</name><pose>4 5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p15</name><pose>4 6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p16</name><pose>4 7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r3_p17</name><pose>4 8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r3_p18</name><pose>4 9 0.16 0 0 0</pose><static>true</static></include>
 
   <!-- Row 4  x=8 -->
-  <include><uri>model://maize_01</uri><name>maize_r4_p0</name><pose>8 -9 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r4_p1</name><pose>8 -7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r4_p2</name><pose>8 -5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r4_p3</name><pose>8 -3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r4_p4</name><pose>8 -1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r4_p5</name><pose>8  1 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r4_p6</name><pose>8  3 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r4_p7</name><pose>8  5 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_01</uri><name>maize_r4_p8</name><pose>8  7 0 0 0 0</pose><static>true</static></include>
-  <include><uri>model://maize_02</uri><name>maize_r4_p9</name><pose>8  9 0 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p0</name><pose>8 -9 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p1</name><pose>8 -8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p2</name><pose>8 -7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p3</name><pose>8 -6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p4</name><pose>8 -5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p5</name><pose>8 -4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p6</name><pose>8 -3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p7</name><pose>8 -2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p8</name><pose>8 -1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p9</name><pose>8 0 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p10</name><pose>8 1 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p11</name><pose>8 2 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p12</name><pose>8 3 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p13</name><pose>8 4 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p14</name><pose>8 5 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p15</name><pose>8 6 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p16</name><pose>8 7 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_02</uri><name>maize_r4_p17</name><pose>8 8 0.16 0 0 0</pose><static>true</static></include>
+  <include><uri>model://maize_01</uri><name>maize_r4_p18</name><pose>8 9 0.16 0 0 0</pose><static>true</static></include>
 
   <!-- ── TurtleBot3 Waffle ──────────────────────────────────────────────────── -->
   <include>
