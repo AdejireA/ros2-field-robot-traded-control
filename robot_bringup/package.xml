@@ -22,6 +22,29 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
 
+  <!-- Phase B experiment scripts (robot_bringup/scripts/*.py) — audited by
+       direct import; nothing here is speculative. tf2_geometry_msgs was
+       considered and NOT added: no script imports it (MapPoseTracker uses
+       tf2_ros's Buffer.lookup_transform() directly). -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <!-- std_srvs: Empty service type for AMCL's /request_nomotion_update,
+       called by reset_trial.py to force a fresh localisation estimate from
+       a stationary AMCL during the readiness gate (RUNTIME READINESS FIX,
+       2026-09-05). -->
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
+  <exec_depend>lifecycle_msgs</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
+  <exec_depend>action_msgs</exec_depend>
+  <!-- ros_gz_interfaces: Contacts message for the Condition B rock's
+       contact sensor (experiment_recorder.py). Imported inside a
+       try/except (the topic/sensor only exists when the rock is spawned)
+       but the dependency itself is unconditional. -->
+  <exec_depend>ros_gz_interfaces</exec_depend>
+
   <export>
     <build_type>ament_cmake</build_type>
   </export>
