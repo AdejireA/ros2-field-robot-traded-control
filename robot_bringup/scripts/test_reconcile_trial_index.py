@@ -100,12 +100,22 @@ def build_deadman_trace_timeout_not_observed(path):
 
 
 def build_reference_trace_pass(path):
+    # MISSION EXTENSION (2026-09-06): a passing Condition A trace now also
+    # needs C4 completion + RTH (final `home` waypoint + `home_reached`
+    # within tolerance) -- analyse_condition_a requires all of these.
     rows = [
         ev(1, 0.0, '/experiment/event', 'value', 'trial_start condition=reference'),
         ev(2, 0.0, '/experiment/event', 'value', 'waypoint_start label=corridor1_join'),
         ev(3, 10.0, '/experiment/event', 'value',
-           'waypoint_end label=corridor1_join status=SUCCEEDED'),
-        ev(4, 10.0, '/experiment/event', 'value', 'trial_end outcome=SUCCESS reason='),
+           'waypoint_end corridor1_join status=SUCCEEDED'),
+        ev(4, 40.0, '/experiment/event', 'value',
+           'waypoint_end corridor4_south_finish status=SUCCEEDED'),
+        ev(5, 55.0, '/experiment/event', 'value',
+           'waypoint_end home status=SUCCEEDED'),
+        ev(6, 55.5, '/experiment/event', 'value',
+           'home_reached map_pos=(-9.48,-10.02) home=(-9.5,-10.0) error_m=0.028 '
+           'tolerance_m=0.4 ok=True'),
+        ev(7, 56.0, '/experiment/event', 'value', 'trial_end outcome=SUCCESS reason='),
     ]
     write_csv(path, rows)
 

@@ -20,6 +20,22 @@ Phase B1-fix2 (second independent review) corrections baked in here:
     in MANUAL and simply not being forwarded).
   - Manual bypass duration comes from the explicit teleop_start/teleop_done
     /experiment/event markers, not a mode-request-to-mode-request span.
+
+Mode-transition latency layer (EXPERIMENT_PROTOCOL.md §24.15) -- FOUR
+distinct per-intervention (B1/B2) metrics, never conflated:
+  1. auto_to_manual_mode_confirmation_s / manual_to_auto_mode_confirmation_s
+     -- ARBITRATION handshake latency: /experiment/event
+     'mode_request_sent <m>' -> 'mode_confirmed <m> confirmed=True'.
+     Fails closed (no value if either event is missing; never inferred from
+     /mode or /current_mode).
+  2. auto_to_manual_command_response_s / manual_to_auto_command_response_s
+     -- COMMAND-OUTPUT response: how long until /cmd_vel actually drops to
+     ~zero / rises above ~zero after the mode request (raw twist trace).
+  3. physical_stopping_time_s / physical_stopping_distance_m -- the ROBOT
+     physically coming to rest after AUTO->MANUAL (/odom debounce + /pose_map).
+  4. motion_resume_latency_s -- the ROBOT physically starting to move again
+     after MANUAL->AUTO (/odom).
+  (1) is added by the §24.15 pass; (2)-(4) are unchanged and independent.
   - Condition C's t_loss is the timestamp of the LAST /cmd_vel_auto message
     before CONFIRMED gate closure (not the confirmation event's own
     timestamp) -- see t_last_auto_before_close.
@@ -205,6 +221,42 @@ def first_mode_value(mode_samples, value, after_t=0.0):
     return None
 
 
+def mode_confirmation_latency(wrows, mode_str):
+    """MODE-CONFIRMATION latency (EXPERIMENT_PROTOCOL.md §24.15), computed
+    EXCLUSIVELY from /experiment/event within one intervention window:
+
+        sim_t of the FIRST  'mode_request_sent <mode_str> ...'
+        ->  sim_t of the FIRST following
+            'mode_confirmed <mode_str> confirmed=True'
+
+    This is deliberately DISTINCT from, and never replaces:
+      - auto_to_manual_command_response_s / manual_to_auto_command_response_s
+        (the /cmd_vel command-OUTPUT response, from the raw twist trace),
+      - physical_stopping_time_s / physical_stopping_distance_m
+        (the robot actually coming to rest, from /odom + /pose_map),
+      - motion_resume_latency_s (the robot actually starting to move again).
+
+    Fails closed: returns None if the request event or a matching
+    confirmed=True event is absent. Never inferred from /mode or
+    /current_mode. A 'mode_confirmed ... confirmed=False', a confirmation
+    that precedes the request, and confirmations for the OTHER mode are all
+    ignored -- the token after 'mode_request_sent' / 'mode_confirmed' must
+    equal mode_str exactly."""
+    def _is(evt, verb):
+        toks = evt['value'].split()
+        return len(toks) >= 2 and toks[0] == verb and toks[1] == mode_str
+
+    reqs = [e for e in events(wrows, '/experiment/event') if _is(e, 'mode_request_sent')]
+    if not reqs:
+        return None
+    t_req = reqs[0]['sim_t']
+    for c in events(wrows, '/experiment/event'):
+        if (c['sim_t'] >= t_req and _is(c, 'mode_confirmed')
+                and parse_kv(c['value'], 'confirmed') == 'True'):
+            return round(c['sim_t'] - t_req, 4)
+    return None
+
+
 def nearest_sample_at_or_before(samples, t):
     before = [d for d in samples if d['sim_t'] <= t]
     return before[-1] if before else None
@@ -284,6 +336,43 @@ def waypoint_events(rows):
     return starts, ends
 
 
+# MISSION EXTENSION (2026-09-06): the two Condition B rocks' recorder CSV
+# 'topic' labels -- must match experiment_common.INTERVENTIONS[*]
+# ['contact_log_topic'] (this offline script has no ROS/ec import).
+CONTACT_LOG_TOPICS = [('B1', '/contact/obstacle_rock_c1'),
+                       ('B2', '/contact/obstacle_rock_c3')]
+
+
+def _waypoint_succeeded(rows, label):
+    """True iff a `waypoint_end <label> status=SUCCEEDED` event exists."""
+    for e in events(rows, '/experiment/event', value_prefix=f'waypoint_end {label} '):
+        if 'status=SUCCEEDED' in e['value']:
+            return True
+    return False
+
+
+def _home_result(rows):
+    """(rth_completed, home_position_ok). MISSION EXTENSION (2026-09-06):
+    mission success for A/B is not declared until RTH -- the final `home`
+    waypoint SUCCEEDED and the `home_reached` event's position error is
+    within tolerance. Either is 'unknown' if its evidence is absent."""
+    rth_completed = _waypoint_succeeded(rows, 'home')
+    hr = events(rows, '/experiment/event', value_prefix='home_reached')
+    if not hr:
+        return rth_completed, 'unknown'
+    v = hr[-1]['value']
+    ok = parse_kv(v, 'ok')
+    if ok is not None:
+        return rth_completed, (ok == 'True')
+    err, tol = parse_kv(v, 'error_m'), parse_kv(v, 'tolerance_m')
+    if err not in (None, 'nan') and tol is not None:
+        try:
+            return rth_completed, (float(err) <= float(tol))
+        except ValueError:
+            pass
+    return rth_completed, False
+
+
 # ── Condition A ──────────────────────────────────────────────────────────
 def analyse_condition_a(rows, result):
     starts, ends = waypoint_events(rows)
@@ -292,111 +381,166 @@ def analyse_condition_a(rows, result):
     result['waypoint_total_count'] = len(ends)
     if starts and ends:
         result['mission_completion_time_s'] = round(ends[-1]['sim_t'] - starts[0]['sim_t'], 4)
-    result['mission_success'] = (result.get('outcome') == 'SUCCESS')
+    # MISSION EXTENSION (2026-09-06): full four-corridor scout + RTH.
+    result['c4_completed'] = _waypoint_succeeded(rows, 'corridor4_south_finish')
+    rth_completed, home_ok = _home_result(rows)
+    result['rth_completed'] = rth_completed
+    result['home_position_ok'] = home_ok
+    runner_ok = (result.get('outcome') == 'SUCCESS')
+    has_ext_markers = (result['c4_completed'] or rth_completed
+                       or events(rows, '/experiment/event', value_prefix='home_reached'))
+    if not has_ext_markers:
+        # Pre-mission-extension trace (no C4 / RTH events at all): fall back
+        # to the runner verdict rather than failing it for missing evidence.
+        result['mission_success'] = bool(runner_ok)
+        result['note'] = 'pre-2026-09-06 route trace: no C4/RTH markers -- mission_success from runner outcome only'
+    else:
+        result['mission_success'] = bool(runner_ok and result['c4_completed']
+                                         and rth_completed and home_ok is True)
 
 
 # ── Condition B ──────────────────────────────────────────────────────────
-def analyse_condition_b(rows, result):
-    odom = group_by_sample(rows, '/odom')
-    pose_map = group_by_sample(rows, '/pose_map')
-    cmd_vel = group_by_sample(rows, '/cmd_vel')             # FINAL output — see blocker #5
-    mode_topic = group_by_sample(rows, '/mode')              # raw requests — see blocker #4/#5
-    starts, ends = waypoint_events(rows)
+def _intervention_windows(rows):
+    """[(iv_id, t_start, t_end), ...] from the intervention_start events
+    run_experiment.py brackets each cycle with. Window k ends where window
+    k+1 begins (last window is open-ended) -- every mode/teleop/waypoint
+    event inside a window is attributed to that intervention instance."""
+    starts = events(rows, '/experiment/event', value_prefix='intervention_start')
+    out = []
+    for i, e in enumerate(starts):
+        iv_id = parse_kv(e['value'], 'intervention_id') or f'B{i + 1}'
+        t1 = starts[i + 1]['sim_t'] if i + 1 < len(starts) else float('inf')
+        out.append((iv_id, e['sim_t'], t1))
+    return out
 
-    # blocker #7: intervention distance, straight from the trigger event.
-    trig = events(rows, '/experiment/event', value_prefix='intervention_trigger')
+
+def _analyse_one_intervention(rows, t0, t1, out):
+    """The per-instance timing metrics (blocker #4-#7 definitions, unchanged),
+    computed over the [t0, t1) window of one intervention instance."""
+    wrows = [r for r in rows if t0 <= r['sim_t'] < t1]
+    odom = group_by_sample(wrows, '/odom')
+    pose_map = group_by_sample(wrows, '/pose_map')
+    cmd_vel = group_by_sample(wrows, '/cmd_vel')
+    mode_topic = group_by_sample(wrows, '/mode')
+    ends = events(wrows, '/experiment/event', value_prefix='waypoint_end')
+
+    trig = events(wrows, '/experiment/event', value_prefix='intervention_trigger')
     if trig:
         d = parse_kv(trig[0]['value'], 'distance')
         if d is not None:
-            result['intervention_distance_m'] = round(float(d), 4)
+            out['intervention_distance_m'] = round(float(d), 4)
 
-    # blocker #4: t_manual_request = first RAW /mode publication requesting
-    # 'manual' (not the later mode_confirmed event).
     t_manual_request = first_mode_value(mode_topic, 'manual')
-    manual_confirmed_evt = events(rows, '/experiment/event', value_prefix='mode_confirmed manual')
-    if manual_confirmed_evt:
-        result['t_manual_confirmed_s'] = round(manual_confirmed_evt[0]['sim_t'], 4)
-
     if t_manual_request is not None:
-        result['t_manual_request_s'] = round(t_manual_request, 4)
-
-        t_manual_output_response = first_twist_below(cmd_vel, t_manual_request)
-        if t_manual_output_response is not None:
-            result['auto_to_manual_command_response_s'] = round(
-                t_manual_output_response - t_manual_request, 4)
-
-        t_phys_stop = debounced_stop_time(odom, t_manual_request)
-        if t_phys_stop is not None:
-            result['physical_stopping_time_s'] = round(t_phys_stop - t_manual_request, 4)
-            p0 = nearest_pose(pose_map, t_manual_request)
-            p1 = nearest_pose(pose_map, t_phys_stop)
+        out['t_manual_request_s'] = round(t_manual_request, 4)
+        t_mo = first_twist_below(cmd_vel, t_manual_request)
+        if t_mo is not None:
+            out['auto_to_manual_command_response_s'] = round(t_mo - t_manual_request, 4)
+        t_ps = debounced_stop_time(odom, t_manual_request)
+        if t_ps is not None:
+            out['physical_stopping_time_s'] = round(t_ps - t_manual_request, 4)
+            p0, p1 = nearest_pose(pose_map, t_manual_request), nearest_pose(pose_map, t_ps)
             if p0 and p1:
-                result['physical_stopping_distance_m'] = round(math.hypot(p1[0] - p0[0], p1[1] - p0[1]), 4)
+                out['physical_stopping_distance_m'] = round(
+                    math.hypot(p1[0] - p0[0], p1[1] - p0[1]), 4)
 
-        # blocker #5: t_auto_request = first RAW /mode 'auto' AFTER the
-        # manual request (skips the initial 'auto' sent at trial start).
         t_auto_request = first_mode_value(mode_topic, 'auto', after_t=t_manual_request)
-        auto_confirmed_evt = [e for e in events(rows, '/experiment/event', value_prefix='mode_confirmed auto')
-                               if e['sim_t'] > t_manual_request]
-        if auto_confirmed_evt:
-            result['t_auto_confirmed_s'] = round(auto_confirmed_evt[0]['sim_t'], 4)
-
         if t_auto_request is not None:
-            result['t_auto_request_s'] = round(t_auto_request, 4)
+            out['t_auto_request_s'] = round(t_auto_request, 4)
+            ts = events(wrows, '/experiment/event', value_prefix='teleop_start')
+            td = events(wrows, '/experiment/event', value_prefix='teleop_done')
+            if ts and td:
+                out['manual_manoeuvre_duration_s'] = round(td[-1]['sim_t'] - ts[0]['sim_t'], 4)
+                out['teleop_done_result'] = (parse_kv_to_end(td[-1]['value'], 'result')
+                                              or td[-1]['value'])
+            t_resume = first_twist_above(cmd_vel, t_auto_request)
+            if t_resume is not None:
+                out['manual_to_auto_command_response_s'] = round(t_resume - t_auto_request, 4)
+            t_rm = first_moving_time(odom, t_auto_request)
+            if t_rm is not None:
+                out['motion_resume_latency_s'] = round(t_rm - t_auto_request, 4)
+            succ = [e for e in ends if e['sim_t'] >= t_auto_request and 'status=SUCCEEDED' in e['value']]
+            if succ:
+                out['mission_recovery_time_s'] = round(succ[-1]['sim_t'] - t_auto_request, 4)
 
-            # blocker #6: manual manoeuvre duration from explicit scripted-
-            # teleop markers, not the mode-request span.
-            teleop_start = events(rows, '/experiment/event', value_prefix='teleop_start')
-            teleop_done = events(rows, '/experiment/event', value_prefix='teleop_done')
-            if teleop_start and teleop_done:
-                result['manual_manoeuvre_duration_s'] = round(
-                    teleop_done[-1]['sim_t'] - teleop_start[0]['sim_t'], 4)
-                result['teleop_done_result'] = (parse_kv_to_end(teleop_done[-1]['value'], 'result')
-                                                 or teleop_done[-1]['value'])
-            phase_events = events(rows, '/teleop_sequence/phase')
-            result['teleop_phase_marker_count'] = len(phase_events)
+    # ── MODE-CONFIRMATION latency (§24.15) -- /experiment/event only, and
+    # SEPARATE from the *_command_response_s / physical_stopping_* /
+    # motion_resume_latency_s metrics above. Fails closed (absent event ->
+    # metric simply not set). Computed independently of the /mode-derived
+    # t_manual_request / t_auto_request gates so a trace missing the raw
+    # /mode topic still yields these.
+    mc_manual = mode_confirmation_latency(wrows, 'manual')
+    if mc_manual is not None:
+        out['auto_to_manual_mode_confirmation_s'] = mc_manual
+    mc_auto = mode_confirmation_latency(wrows, 'auto')
+    if mc_auto is not None:
+        out['manual_to_auto_mode_confirmation_s'] = mc_auto
 
-            # blocker #5: resume command measured from the FINAL /cmd_vel,
-            # never /cmd_vel_auto (which can keep publishing under MANUAL).
-            t_resume_cmd = first_twist_above(cmd_vel, t_auto_request)
-            if t_resume_cmd is not None:
-                result['manual_to_auto_command_response_s'] = round(t_resume_cmd - t_auto_request, 4)
+    iv_end = events(wrows, '/experiment/event', value_prefix='intervention_end')
+    if iv_end:
+        out['intervention_success'] = (parse_kv(iv_end[-1]['value'], 'outcome') == 'SUCCESS')
+        out['intervention_reason'] = parse_kv(iv_end[-1]['value'], 'reason') or ''
+    else:
+        out['intervention_success'] = None
 
-            t_resume_motion = first_moving_time(odom, t_auto_request)
-            if t_resume_motion is not None:
-                result['motion_resume_latency_s'] = round(t_resume_motion - t_auto_request, 4)
 
-            succeeded_after = [e for e in ends if e['sim_t'] >= t_auto_request and 'status=SUCCEEDED' in e['value']]
-            if succeeded_after:
-                result['mission_recovery_time_s'] = round(succeeded_after[-1]['sim_t'] - t_auto_request, 4)
+def analyse_condition_b(rows, result):
+    windows = _intervention_windows(rows)
+    result['intervention_count'] = len(windows)
+    result['interventions'] = ';'.join(w[0] for w in windows)
 
-    if starts and ends:
-        result['mission_completion_time_s'] = round(ends[-1]['sim_t'] - starts[0]['sim_t'], 4)
+    per = {}
+    for iv_id, t0, t1 in windows:
+        sub = {}
+        _analyse_one_intervention(rows, t0, t1, sub)
+        per[iv_id] = sub
+        for k, v in sub.items():
+            result[f'{iv_id.lower()}_{k}'] = v
 
-    # blocker #15: distinguish "no sensor" from "no collision".
+    # blocker #15 + MISSION EXTENSION: per-rock sensor availability + collision.
     analyse_collision(rows, result)
 
-    # Phase B1-fix3 (blocker #4): Condition B's SCIENTIFIC success requires
-    # ALL of: collision sensor available, robot_rock_collision is False,
-    # scripted bypass + manual return-to-centre completed, AUTO restored,
-    # autonomous recovery succeeded, mission completed. Reaching the final
-    # waypoint is NOT sufficient by itself if the robot hit the rock along
-    # the way -- a run_experiment.py outcome=SUCCESS does not by itself mean
-    # scientific success here (unlike Condition A/C, where it does).
-    runner_ok = (result.get('outcome') == 'SUCCESS')
-    sensor_avail = result.get('collision_sensor_available')
-    collided = result.get('robot_rock_collision')
+    starts, ends = waypoint_events(rows)
+    if starts and ends:
+        result['mission_completion_time_s'] = round(ends[-1]['sim_t'] - starts[0]['sim_t'], 4)
+    result['c4_completed'] = _waypoint_succeeded(rows, 'corridor4_south_finish')
+    rth_completed, home_ok = _home_result(rows)
+    result['rth_completed'] = rth_completed
+    result['home_position_ok'] = home_ok
 
-    if sensor_avail is not True:
+    # Phase B1-fix3 (blocker #4) + MISSION EXTENSION (2026-09-06): Condition B
+    # SCIENTIFIC success requires ALL of -- BOTH interventions succeeded, BOTH
+    # collision sensors were available, the robot hit NEITHER rock, C4 was
+    # scouted, RTH completed, and the robot ended near HOME. A run_experiment
+    # outcome=SUCCESS does not by itself mean scientific success here.
+    runner_ok = (result.get('outcome') == 'SUCCESS')
+    expected_ivs = ('B1', 'B2')
+    both_iv_ok = (len(windows) >= 2
+                  and all(per.get(i, {}).get('intervention_success') is True for i in expected_ivs))
+    sensors_ok = all(result.get(f'collision_sensor_available_{i}') is True for i in expected_ivs)
+    collided = result.get('robot_rock_collision') is True
+
+    if not sensors_ok:
         result['mission_success'] = False
         result['scientific_failure_reason'] = 'collision_sensor_unavailable'
-    elif collided is True:
+    elif collided:
         result['mission_success'] = False
         result['scientific_failure_reason'] = 'robot_rock_collision'
+    elif not both_iv_ok:
+        result['mission_success'] = False
+        # attribute to the first failing instance for a finer bucket
+        bad = next((i for i in expected_ivs
+                    if per.get(i, {}).get('intervention_success') is not True), None)
+        raw = (per.get(bad, {}).get('intervention_reason') if bad else None) or (result.get('reason') or '')
+        result['scientific_failure_reason'] = classify_condition_b_failure(
+            raw, per.get(bad, {}).get('teleop_done_result'))
+    elif not (result['c4_completed'] and rth_completed and home_ok is True):
+        result['mission_success'] = False
+        result['scientific_failure_reason'] = 'rth_incomplete'
     elif not runner_ok:
         result['mission_success'] = False
         result['scientific_failure_reason'] = classify_condition_b_failure(
-            result.get('reason') or '', result.get('teleop_done_result'))
+            result.get('reason') or '', result.get('b2_teleop_done_result'))
     else:
         result['mission_success'] = True
 
@@ -404,8 +548,14 @@ def analyse_condition_b(rows, result):
 def classify_condition_b_failure(reason, teleop_done_result):
     """Maps a run_experiment.py FAIL reason (or the teleop_sequence result,
     for finer detail) onto the stable trials_index.csv vocabulary (blocker
-    #7). Never discards the raw reason -- it stays in `reason`/`teleop_done_result`
-    as separate fields; this is only the coarse, stable bucket."""
+    #7). Never discards the raw reason -- it stays in `reason` /
+    `*_intervention_reason` / `*_teleop_done_result` as separate fields; this
+    is only the coarse, stable bucket. MISSION EXTENSION (2026-09-06): tolerate
+    a 'B1_'/'B2_' instance prefix and the RTH failure family."""
+    for pfx in ('B1_', 'B2_'):
+        if reason.startswith(pfx):
+            reason = reason[len(pfx):]
+            break
     if reason.startswith('teleop_sequence_'):
         RECENTRE_PHASES = ('TURN_TO_CENTRE', 'ADVANCE_TO_CENTRE', 'REALIGN_NORTH')
         if teleop_done_result and any(p in teleop_done_result for p in RECENTRE_PHASES):
@@ -413,7 +563,12 @@ def classify_condition_b_failure(reason, teleop_done_result):
         return 'manual_bypass_failed'
     if reason.startswith('resume_'):
         return 'auto_recovery_failed'
-    if reason.startswith('waypoint_'):
+    if reason.startswith('trigger_never_fired'):
+        return 'navigation_failed'
+    if (reason.startswith('home_position') or reason.startswith('waypoint_rth')
+            or reason.startswith('waypoint_home') or reason == 'rth_incomplete'):
+        return 'rth_failed'
+    if reason.startswith('waypoint_') or reason == 'headland_alignment_failed':
         return 'navigation_failed'
     return reason or 'unknown_failure'
 
@@ -425,62 +580,59 @@ def _safe_int(text, default=0):
         return default
 
 
-def analyse_collision(rows, result):
-    contact_rows = events(rows, '/contact/obstacle_rock')
-
-    # RUNTIME CONDITION B READINESS FIX (2026-09-05): the gz-sim Harmonic
-    # contact sensor is event-driven -- an untouched but correctly-spawned
-    # rock emits NO Contacts messages, so "no contact rows" no longer means
-    # "sensor never came up". The recorder now writes explicit
-    # sensor_chain_publishers rows (1 Hz, change-only): >=1 => the
-    # contact_bridge / gz-sensor chain was live at that time.
-    chain_rows = [r for r in contact_rows if r['field'] == 'sensor_chain_publishers']
-    chain_ever_up = any(_safe_int(r['value']) >= 1 for r in chain_rows)
-    pairs_rows = [r for r in contact_rows if r['field'] == 'pairs']
-
-    if chain_rows:
-        result['collision_sensor_available'] = bool(chain_ever_up)
-    elif contact_rows:
-        # Older trace: has contact rows but no chain marker. Any contact row
-        # existing at all still implies the chain was up when it was written.
-        result['collision_sensor_available'] = True
-    else:
-        # No rows at all -- an older trace predating this instrumentation,
-        # or a trial where the chain genuinely never came up. NOT the same
-        # as "observed, no collision".
-        result['collision_sensor_available'] = 'unknown'
-        result['robot_rock_collision'] = 'unknown'
-        return
-
-    if result['collision_sensor_available'] is not True:
-        # chain marker present but never showed a publisher -> cannot speak
-        # to whether a collision occurred.
-        result['robot_rock_collision'] = 'unknown'
-        return
-
-    robot_rock = False
-    n_pairs_total = 0
+def _collision_from_pairs(pairs_rows):
+    """(robot_hit_rock: bool, n_pairs_total: int) from '/contact/*' pairs
+    rows. A pair is 'name1~name2'; a message may carry several joined by ';'."""
+    hit = False
+    n = 0
     for r in pairs_rows:
-        # Phase B1-fix3 (blocker #3): a single message can report MULTIPLE
-        # contacts, recorded as "rock~ground;rock~robot" — split on ';'
-        # first, THEN split each individual pair on '~'. The old code split
-        # the whole string once on '~', so "rock~ground;rock~robot" became
-        # names=['rock', 'ground;rock', 'robot'] and was silently discarded
-        # (len(names) != 2) or, worse, could misparse a robot-identifying
-        # second pair as part of the first.
         for pair in r['value'].split(';'):
             names = pair.split('~')
             if len(names) != 2:
                 continue
-            n_pairs_total += 1
+            n += 1
             a, b = names[0].strip().lower(), names[1].strip().lower()
             if 'obstacle_rock' not in a and 'obstacle_rock' not in b:
                 continue  # e.g. rock~ground -- not a robot collision
             other = b if 'obstacle_rock' in a else a
             if any(k in other for k in ROBOT_COLLISION_KEYWORDS):
-                robot_rock = True
-    result['robot_rock_collision'] = robot_rock
-    result['contact_pair_events_recorded'] = n_pairs_total
+                hit = True
+    return hit, n
+
+
+def analyse_collision(rows, result):
+    """MISSION EXTENSION (2026-09-06): two rocks. Per instance
+    collision_sensor_available_B{1,2} / robot_rock_collision_B{1,2}, plus
+    aggregates: the sensor aggregate is True only if BOTH chains were up; the
+    collision aggregate is True if EITHER rock was hit (a Condition B trial
+    fails its collision-free criterion on a hit to EITHER)."""
+    avails, collisions = [], []
+    for iv_id, topic in CONTACT_LOG_TOPICS:
+        crows = events(rows, topic)
+        chain_rows = [r for r in crows if r['field'] == 'sensor_chain_publishers']
+        pairs_rows = [r for r in crows if r['field'] == 'pairs']
+        if chain_rows:
+            avail = any(_safe_int(r['value']) >= 1 for r in chain_rows)
+        elif crows:
+            avail = True          # legacy trace: any contact row implies the chain was up
+        else:
+            avail = 'unknown'
+        result[f'collision_sensor_available_{iv_id}'] = avail
+        avails.append(avail)
+
+        if avail is not True:
+            result[f'robot_rock_collision_{iv_id}'] = 'unknown'
+            collisions.append('unknown')
+            continue
+        hit, n_pairs = _collision_from_pairs(pairs_rows)
+        result[f'robot_rock_collision_{iv_id}'] = hit
+        result[f'contact_pair_events_recorded_{iv_id}'] = n_pairs
+        collisions.append(hit)
+
+    result['collision_sensor_available'] = True if all(a is True for a in avails) else 'unknown'
+    result['robot_rock_collision'] = (
+        True if any(c is True for c in collisions)
+        else ('unknown' if any(c == 'unknown' for c in collisions) else False))
 
 
 # ── Condition C ──────────────────────────────────────────────────────────
@@ -727,12 +879,38 @@ def main():
 
     intervention = by_cond.get('intervention', [])
     if intervention:
-        n_avail = sum(1 for r in intervention if r.get('collision_sensor_available') is True)
+        n_sci = sum(1 for r in intervention if r.get('mission_success') is True)
         n_hit = sum(1 for r in intervention if r.get('robot_rock_collision') is True)
-        n_unknown = sum(1 for r in intervention if r.get('collision_sensor_available') == 'unknown')
-        print(f'intervention: collision sensor available in {n_avail}/{len(intervention)} trials '
-              f'({n_unknown} unknown — no contact rows recorded); '
-              f'robot-rock collision confirmed in {n_hit}')
+        n_rth = sum(1 for r in intervention if r.get('rth_completed') and r.get('home_position_ok') is True)
+        print(f'intervention: {n_sci}/{len(intervention)} scientific mission success '
+              f'(both interventions + no collision + C4 + RTH); '
+              f'robot-rock collision (either rock) in {n_hit}; RTH ok in {n_rth}')
+        # MISSION EXTENSION (2026-09-06): B1 vs B2 comparison table.
+        for iv in ('b1', 'b2'):
+            stops = [r[f'{iv}_physical_stopping_time_s'] for r in intervention
+                     if f'{iv}_physical_stopping_time_s' in r]
+            resumes = [r[f'{iv}_manual_to_auto_command_response_s'] for r in intervention
+                       if f'{iv}_manual_to_auto_command_response_s' in r]
+            durs = [r[f'{iv}_manual_manoeuvre_duration_s'] for r in intervention
+                    if f'{iv}_manual_manoeuvre_duration_s' in r]
+            a2m_conf = [r[f'{iv}_auto_to_manual_mode_confirmation_s'] for r in intervention
+                        if f'{iv}_auto_to_manual_mode_confirmation_s' in r]
+            m2a_conf = [r[f'{iv}_manual_to_auto_mode_confirmation_s'] for r in intervention
+                        if f'{iv}_manual_to_auto_mode_confirmation_s' in r]
+            n_ok = sum(1 for r in intervention if r.get(f'{iv}_intervention_success') is True)
+            def _stat(xs):
+                return (f'min={min(xs):.3f} max={max(xs):.3f} mean={sum(xs) / len(xs):.3f}'
+                        if xs else 'n/a')
+            print(f'  {iv.upper()}: success {n_ok}/{len(intervention)} | '
+                  f'stop_time {_stat(stops)} | resume_cmd {_stat(resumes)} | '
+                  f'manoeuvre_dur {_stat(durs)}')
+            # §24.15: mode-CONFIRMATION latency -- distinct from resume_cmd
+            # (command output) / stop_time (physical) / motion-resume.
+            print(f'       mode_confirm A->M {_stat(a2m_conf)} | '
+                  f'mode_confirm M->A {_stat(m2a_conf)}')
+        for r in intervention:
+            if r.get('mission_success') is False:
+                print(f'  {r["trial_id"]}: FAIL — {r.get("scientific_failure_reason")}')
 
 
 if __name__ == '__main__':
