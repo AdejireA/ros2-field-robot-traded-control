@@ -33,18 +33,18 @@ CROP_ROWS = [-8, -4, 0, 4, 8]
 ROW_BAND_WIDTH = 0.60   # m, occupied band width per crop row (x)
 ROW_BAND_HALF_Y = 9.5   # m, ridge/row half-length (y): band spans -9.5 .. 9.5
 
-# Phase B1 DECISION (option A, FARM_REDESIGN_NOTES.md §4.1), unaffected by
-# the later three-aisle redesign that moved the obstruction from Corridor 1
-# to Corridor 3 (currently centre 1.30,0.0, 2.0 m wide since the 2026-09-05 redesign -- see experiment_common.py
-# OBSTRUCTION_CENTER, the single source of truth): the Condition B
-# obstruction (obstacle_rock) is DELIBERATELY ABSENT from this list and,
-# since Phase B1-fix, no longer even lives in farm.sdf — it is spawned at
-# runtime only for Condition B (robot_bringup/launch/experiment.launch.py,
-# spawn_rock:=true; farm_world/models/obstacle_rock/). It is physical +
-# collidable in Gazebo but must never appear in the planning map, so Nav2
-# plans straight through it and does not self-avoid (the obstacle layer
-# stays disabled by project design) — the operator must intervene. See
-# EXPERIMENT_PROTOCOL.md §3-4.
+# Phase B1 DECISION (option A, FARM_REDESIGN_NOTES.md §4.1). MISSION
+# EXTENSION (2026-09-06): Condition B now has TWO obstruction rocks --
+# obstacle_rock_c1 (centre -6.70, 0.0) and obstacle_rock_c3 (centre
+# 1.30, 0.0), both 2.0 m wide (see experiment_common.INTERVENTIONS, the
+# single source of truth). BOTH are DELIBERATELY ABSENT from this list and
+# do not live in farm.sdf — they are spawned at runtime only for Condition B
+# (robot_bringup/launch/experiment.launch.py, spawn_rock:=true;
+# farm_world/models/obstacle_rock/). They are physical + collidable in
+# Gazebo but must never appear in the planning map, so Nav2 plans straight
+# through them and does not self-avoid (the obstacle layer stays disabled by
+# project design) — the operator must intervene. See EXPERIMENT_PROTOCOL.md
+# §3-4 and §24.
 OBSTACLES = []
 
 RESOLUTION = 0.05  # m/pixel
