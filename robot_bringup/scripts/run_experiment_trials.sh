@@ -61,7 +61,16 @@ LOGS_DIR="$OUT_ROOT/logs"
 # trials_index.csv from earlier runs is left completely untouched.
 INDEX_CSV="$HOME/ros2_ws/experiment_output/trials_index_v2.csv"
 INDEX_V2_HEADER="attempt_id,condition,trial_num,attempt_num,runtime_status,scientific_status,analysis_complete,exit_code,failure_reason,raw_reason,event_csv,log_file,started_at"
-TRIAL_TIMEOUT=300
+# MISSION EXTENSION (2026-09-06): the route grew from 3 corridors (stop at
+# C3 north) to a full 4-corridor serpentine scout + RTH -- ~117 m of driving
+# vs. ~55 m before, and Condition B now runs TWO interventions. At
+# nav2_params.yaml's max_vel_x 0.35 m/s (realistically ~0.25 m/s average
+# with accel/decel/turns/alignment settles) a full A/B mission is ~8-11 min
+# of sim time, longer in wall-clock if RTF < 1. TRIAL_TIMEOUT raised 300 ->
+# 1200 s so a legitimately-completing full mission is not killed as a
+# timeout. Condition C still stops at its Corridor-2 measurement (~2 min)
+# and is unaffected by the larger cap.
+TRIAL_TIMEOUT=1200
 LAUNCH_TIMEOUT=120
 READY_TIMEOUT=90
 
@@ -126,6 +135,22 @@ map_failure_reason() {
         map_to_odom_transform_present) echo "map_to_odom_missing" ;;
         no_competing_static_map_to_odom) echo "competing_map_to_odom_publisher" ;;
         rock_absent_as_expected|rock_contact_bridge_up|rock_spawn_confirmed) echo "rock_spawn_failed" ;;
+        # MISSION EXTENSION (2026-09-06): two Condition B rocks -> per-rock readiness keys
+        rock_c1_contact_bridge_up|rock_c3_contact_bridge_up|rock_c1_spawn_confirmed|rock_c3_spawn_confirmed) echo "rock_spawn_failed" ;;
+        # MISSION EXTENSION (2026-09-06): RTH failure family
+        home_position_mismatch) echo "home_position_mismatch" ;;
+        waypoint_rth_*|waypoint_home_*|rth_incomplete|rth_failed) echo "rth_waypoint_failed" ;;
+        # per-instance B1_/B2_ prefixes (run_experiment.py) -- specific first
+        B1_resume_*|B2_resume_*) echo "auto_recovery_failed" ;;
+        B1_trigger_never_fired_*|B2_trigger_never_fired_*) echo "navigation_failed" ;;
+        # CONDITION B NAV2 LIFECYCLE FIX (2026-09-06): monitored-leg goal
+        # cancellation could not be confirmed at the trigger -> fail closed
+        # before any MANUAL takeover. An orchestration failure, not a manual
+        # or autonomous manoeuvre failure.
+        B1_nav_cancel_timeout|B2_nav_cancel_timeout) echo "nav_cancel_timeout" ;;
+        B1_teleop_sequence_outer_timeout|B2_teleop_sequence_outer_timeout) echo "teleop_sequence_outer_timeout" ;;
+        B1_teleop_sequence_*|B2_teleop_sequence_*) echo "manual_bypass_failed" ;;
+        B1_*|B2_*) echo "manual_bypass_failed" ;;
         experiment_recorder_up|recorder_file_open) echo "recorder_not_ready" ;;
         recorder_path_matches) echo "recorder_path_mismatch" ;;
         gate_leak_after_close) echo "gate_leak_after_close" ;;
@@ -142,6 +167,10 @@ map_failure_reason() {
         resume_*) echo "auto_recovery_failed" ;;
         waypoint_*|gate_trigger_never_fired_*|trigger_never_fired_*) echo "navigation_failed" ;;
         map_fingerprint_available|correct_map_loaded) echo "map_fingerprint_unavailable" ;;
+        # CONDITION B TELEOP COMMAND-AUTHORITY FIX (2026-09-06, §24.14):
+        # scripted-teleop readiness family -- teleop_sequence must be the sole
+        # /cmd_vel_teleop publisher and keyboard_teleop must be absent.
+        teleop_sequence_up|teleop_sequence_idle|keyboard_teleop_absent|teleop_exclusive_publisher) echo "scripted_teleop_not_exclusive" ;;
         *readiness*|bt_navigator_launch_timeout|stale_process_survived_teardown|gate_close_not_confirmed|no_safety_stop_observed) echo "readiness_failed" ;;
         *) echo "unknown_failure" ;;
     esac
@@ -212,7 +241,7 @@ kill_all() {
 # Returns non-zero (and names the survivor) rather than silently proceeding.
 check_no_stale_processes() {
     local survivors
-    survivors=$(pgrep -fa "gz sim|cmd_vel_gate|experiment_recorder|teleop_sequence|arbitration_node|bt_navigator" 2>/dev/null | grep -v "run_experiment_trials.sh" || true)
+    survivors=$(pgrep -fa "gz sim|cmd_vel_gate|experiment_recorder|teleop_sequence|keyboard_teleop|arbitration_node|bt_navigator" 2>/dev/null | grep -v "run_experiment_trials.sh" || true)
     if [ -n "$survivors" ]; then
         echo "[runner] STALE PROCESSES SURVIVED TEARDOWN:"
         echo "$survivors"

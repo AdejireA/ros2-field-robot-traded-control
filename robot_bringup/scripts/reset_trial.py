@@ -66,7 +66,18 @@ Checks:
   cmd_vel_topic_present, cmd_vel_nav_topic_present, cmd_vel_auto_topic_present,
   pose_map_topic_present
   (--experiment --scripted-teleop only)
-  teleop_sequence_up, teleop_sequence_idle
+  teleop_sequence_up, teleop_sequence_idle,
+  keyboard_teleop_absent  -- no 'keyboard_teleop' node in the graph (CONDITION
+    B TELEOP COMMAND-AUTHORITY FIX 2026-09-06, §24.14: keyboard_teleop
+    publishes a 10 Hz zero stream to /cmd_vel_teleop with no interactive TTY,
+    so it must not run in scripted mode; experiment.launch.py now gates it
+    behind scripted_teleop:=false, and stale copies from a prior run fail
+    this check),
+  teleop_exclusive_publisher -- /cmd_vel_teleop has exactly ONE publisher
+    endpoint and (where the rclpy graph endpoint API resolves node names)
+    that publisher is 'teleop_sequence'. If node-name resolution is
+    unavailable this degrades to "publisher count == 1" and the report notes
+    the limitation.
   (--experiment --expect-rock={yes,no} only — Phase B1-fix2 blocker #2)
   RUNTIME CONDITION B READINESS FIX (2026-09-05): the gz-sim Harmonic
   contact sensor here is EVENT-DRIVEN, not a heartbeat -- with the rock
@@ -75,22 +86,24 @@ Checks:
   Contacts message" cannot be used to prove the rock/sensor exist; it only
   ever means a real physical contact occurred. Presence/absence is now
   proven by the entity + sensor-publisher + bridge chain instead:
-  expect_rock=yes (Condition B):
-    rock_contact_bridge_up  -- the 'contact_bridge' NODE is up AND it has a
-      live publisher endpoint on the ROS contact topic
+  MISSION EXTENSION (2026-09-06): Condition B now spawns TWO rocks
+  (obstacle_rock_c1, obstacle_rock_c3 -- experiment_common.INTERVENTIONS)
+  for its two intervention instances B1/B2. Readiness proves BOTH.
+  expect_rock=yes (Condition B), per rock <cX> in {c1, c3}:
+    rock_<cX>_contact_bridge_up  -- the 'contact_bridge_<cX>' NODE is up AND
+      it has a live publisher endpoint on that rock's ROS contact topic
       (count_publishers > 0; a stale topic NAME from an earlier run has
       zero publishers -- runtime-confirmed).
-    rock_spawn_confirmed    -- REDEFINED: "rock entity + sensor + bridge
-      chain confirmed present", NOT ">=1 contact message". Requires the
-      obstacle_rock model to be present in Gazebo (via `gz model --list`,
-      see _gz_model_present) AND the ROS contact topic to have a live
-      publisher endpoint. If the `gz` CLI cannot be run at all the check
-      FAILS CLOSED (reported as rock_spawn_confirmed, not silently passed).
+    rock_<cX>_spawn_confirmed    -- "rock entity + sensor + bridge chain
+      confirmed present", NOT ">=1 contact message". Requires that rock's
+      entity present in Gazebo (via `gz model --list`) AND its ROS contact
+      topic to have a live publisher endpoint. FAILS CLOSED if the `gz` CLI
+      cannot be run.
   expect_rock=no (Condition A/C):
-    rock_absent_as_expected -- the 'contact_bridge' node must NOT be up AND
-      the ROS contact topic must have NO publisher endpoint AND, where the
-      `gz` CLI is available, obstacle_rock must be absent from Gazebo.
-      Zero Contacts messages is NOT used as absence proof any more -- an
+    rock_absent_as_expected -- for EVERY rock: its contact_bridge_<cX> node
+      must NOT be up AND its ROS contact topic must have NO publisher
+      endpoint AND, where the `gz` CLI is available, its entity must be
+      absent from Gazebo. Zero Contacts messages is NOT absence proof -- an
       untouched present rock also produces zero messages.
 
 Usable as a library — wait_for_ready() returns (ok: bool, report: dict).
@@ -139,10 +152,24 @@ MAP_YAML_PATH = os.path.expanduser('~/ros2_ws/src/nav2_config/maps/farm_map.yaml
 MAP_ORIGIN_TOLERANCE_M = 0.01
 MAP_OCCUPIED_COUNT_TOLERANCE_FRAC = 0.02  # 2% -- PGM-vs-OccupancyGrid threshold rounding
 
-ROCK_CONTACT_TOPIC = ('/world/farm_world/model/obstacle_rock/'
-                       'link/link/sensor/rock_contact/contact')
-OBSTACLE_MODEL_NAME = 'obstacle_rock'          # matches experiment.launch.py -name
-GZ_WORLD_NAME = 'farm_world'                   # matches farm.sdf <world name=...>
+# MISSION EXTENSION (2026-09-06): Condition B spawns TWO rocks
+# (obstacle_rock_c1, obstacle_rock_c3) for its two intervention instances.
+# Readiness must prove BOTH present (Condition B) / BOTH absent (A/C).
+# experiment_common.INTERVENTIONS is the single source of truth.
+ROCKS = [
+    {
+        'id': iv['id'],
+        'entity': iv['rock_entity'],
+        'contact_topic': iv['contact_topic'],
+        # launch names the bridge contact_bridge_<suffix> (entity's last _ part)
+        'bridge_node': f"contact_bridge_{iv['rock_entity'].split('_')[-1]}",
+        'key_tag': iv['rock_entity'].split('_')[-1],   # 'c1' / 'c3'
+    }
+    for iv in ec.INTERVENTIONS
+]
+# Back-compat single-topic alias (== the B2 / Corridor-3 rock).
+ROCK_CONTACT_TOPIC = ROCKS[1]['contact_topic']
+GZ_WORLD_NAME = ec.GZ_WORLD_NAME               # matches farm.sdf <world name=...>
 GZ_BIN = shutil.which('gz')                    # None if the gz CLI is not on PATH
 
 
@@ -300,7 +327,9 @@ class _Probe(Node):
         # during the readiness window something is already touching the rock,
         # which for a fresh spawn would itself be unexpected.
         if _HAVE_CONTACTS:
-            self.create_subscription(Contacts, ROCK_CONTACT_TOPIC, self._contact_cb, 10)
+            for _rock in ROCKS:
+                self.create_subscription(Contacts, _rock['contact_topic'],
+                                          self._contact_cb, 10)
 
         # RUNTIME READINESS FIX (2026-09-05): /amcl_pose, --experiment only
         # (nav2_amcl is only launched in that mode). Uses LATCHED_STATUS_QOS
@@ -403,6 +432,28 @@ class _Probe(Node):
 
     def node_up(self, name):
         return name in self.get_node_names()
+
+    def cmd_vel_teleop_publisher_nodes(self):
+        """CONDITION B TELEOP COMMAND-AUTHORITY FIX (2026-09-06, §24.14):
+        names of the nodes publishing /cmd_vel_teleop, via the rclpy graph
+        endpoint API. Returns a sorted list, or None if the API is
+        unavailable on this distro (caller then falls back to a bare count)."""
+        try:
+            infos = self.get_publishers_info_by_topic('/cmd_vel_teleop')
+        except Exception:
+            return None
+        try:
+            return sorted(i.node_name for i in infos)
+        except Exception:
+            return None
+
+    def teleop_authority_ok(self):
+        """True iff exactly one publisher on /cmd_vel_teleop AND, when node
+        names resolve, that publisher is 'teleop_sequence'."""
+        nodes = self.cmd_vel_teleop_publisher_nodes()
+        if nodes is None:
+            return self.count_publishers('/cmd_vel_teleop') == 1
+        return nodes == ['teleop_sequence']
 
     def topic_advertised(self, name):
         return any(n == name for n, _ in self.get_topic_names_and_types())
@@ -581,8 +632,13 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
                                                    # initial_pose_heading_ok),
                                                    # +4 gate/recorder, +4 topic-presence
                 (1 if experiment and expected_event_csv_path is not None else 0) +
-                (2 if experiment and scripted_teleop else 0) +
-                (2 if experiment and expect_rock else (1 if experiment and expect_rock is False else 0)))
+                # teleop_sequence_up, teleop_sequence_idle,
+                # keyboard_teleop_absent, teleop_exclusive_publisher (§24.14)
+                (4 if experiment and scripted_teleop else 0) +
+                # MISSION EXTENSION (2026-09-06): 2 rocks x 2 keys each for
+                # Condition B; still 1 combined absence key for A/C.
+                ((2 * len(ROCKS)) if experiment and expect_rock
+                 else (1 if experiment and expect_rock is False else 0)))
     per_check = timeout_s / max(n_checks, 1)
 
     report['clock_advancing'] = _spin_until(node, lambda: node._clock_ticks > 3, per_check)
@@ -707,40 +763,52 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
             # Explicitly NOT required: /cmd_vel_teleop actively publishing --
             # the scripted sequence is idle until triggered (blocker #17).
 
+            # CONDITION B TELEOP COMMAND-AUTHORITY FIX (2026-09-06, §24.14):
+            # the scripted intervention is only deterministic if teleop_sequence
+            # is the SOLE /cmd_vel_teleop publisher. keyboard_teleop (or a
+            # stale copy from a previous run) publishes a 10 Hz zero stream
+            # there and arbitration_node forwards whichever sample landed last,
+            # so its angular command gets diluted (B_SMOKE_05: −0.35 rad/s
+            # commanded, ~0.02 rad/s effective).
+            report['keyboard_teleop_absent'] = _spin_until(
+                node, lambda: not node.node_up('keyboard_teleop'), per_check)
+            report['teleop_exclusive_publisher'] = _spin_until(
+                node, lambda: node.teleop_authority_ok(), per_check)
+            if node.cmd_vel_teleop_publisher_nodes() is None:
+                print('  NOTE  teleop_exclusive_publisher: rclpy graph endpoint '
+                      'API did not resolve publisher node names -- enforced '
+                      'publisher count == 1 only (could not confirm the sole '
+                      'publisher is teleop_sequence)')
+
         if expect_rock is True:
-            # RUNTIME CONDITION B READINESS FIX (2026-09-05): this gz-sim
-            # Harmonic contact sensor is EVENT-DRIVEN -- an untouched but
-            # correctly-spawned rock produces ZERO Contacts messages (10 s
-            # gz-side + ROS-side observation confirmed this). So the old
-            # `rock_contact_msg_count > 0` proof of spawn is invalid; a
-            # received Contacts message now only ever means a real physical
-            # contact. Prove the rock/sensor/bridge chain positively instead:
-            #   rock_contact_bridge_up -- the contact_bridge NODE is up AND
-            #     it has a live publisher endpoint on the ROS contact topic
-            #     (count_publishers > 0). A stale topic NAME left in the ROS
-            #     graph by an earlier Condition B run has ZERO publishers
-            #     (runtime-confirmed), so this is strictly stronger than the
-            #     old node-only / name-only checks.
-            #   rock_spawn_confirmed -- REDEFINED as "rock entity + sensor +
-            #     bridge chain confirmed present": obstacle_rock listed by
-            #     `gz model --list` (positive Gazebo-side entity proof) AND
-            #     a live ROS publisher endpoint on the contact topic. If the
-            #     `gz` CLI is unavailable the check FAILS (reported as
-            #     rock_spawn_confirmed) rather than silently passing.
-            report['rock_contact_bridge_up'] = _spin_until(
-                node,
-                lambda: (node.node_up('contact_bridge')
-                         and node.count_publishers(ROCK_CONTACT_TOPIC) > 0),
-                per_check)
-            # The ROS-graph half spins; the Gazebo `gz model --list` half is
-            # a subprocess, so it is polled at most once per second (not in
-            # the 10 Hz predicate) via _spin_until_gz_model.
-            ros_endpoint_ok = _spin_until(
-                node, lambda: node.count_publishers(ROCK_CONTACT_TOPIC) > 0,
-                per_check)
-            gz_present = _spin_until_gz_model(
-                node, OBSTACLE_MODEL_NAME, want=True, timeout_s=per_check)
-            report['rock_spawn_confirmed'] = bool(ros_endpoint_ok and gz_present)
+            # RUNTIME CONDITION B READINESS FIX (2026-09-05): the gz-sim
+            # Harmonic contact sensor is EVENT-DRIVEN -- a correctly-spawned
+            # but untouched rock produces ZERO Contacts messages, so spawn is
+            # proven by the entity + sensor-publisher + bridge chain, NOT by
+            # "a Contacts message arrived".
+            # MISSION EXTENSION (2026-09-06): Condition B spawns TWO rocks --
+            # prove BOTH. Per rock <cX> (c1 / c3):
+            #   rock_<cX>_contact_bridge_up  -- its contact_bridge_<cX> NODE
+            #     is up AND its ROS contact topic has a live publisher
+            #     endpoint (count_publishers > 0; a stale topic NAME has 0).
+            #   rock_<cX>_spawn_confirmed    -- its entity is listed by
+            #     `gz model --list` AND its contact topic has a live
+            #     publisher. FAILS CLOSED if the `gz` CLI cannot be run.
+            for rock in ROCKS:
+                tag = rock['key_tag']
+                topic = rock['contact_topic']
+                bridge = rock['bridge_node']
+                report[f'rock_{tag}_contact_bridge_up'] = _spin_until(
+                    node,
+                    (lambda t=topic, b=bridge:
+                        node.node_up(b) and node.count_publishers(t) > 0),
+                    per_check)
+                ros_endpoint_ok = _spin_until(
+                    node, (lambda t=topic: node.count_publishers(t) > 0),
+                    per_check)
+                gz_present = _spin_until_gz_model(
+                    node, rock['entity'], want=True, timeout_s=per_check)
+                report[f'rock_{tag}_spawn_confirmed'] = bool(ros_endpoint_ok and gz_present)
         elif expect_rock is False:
             # Absence proof (RUNTIME CONDITION B READINESS FIX, 2026-09-05):
             # the earlier revision required the contact_bridge node absent
@@ -755,18 +823,23 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
             #       endpoint (count_publishers == 0 -- a stale topic NAME
             #       has zero publishers, so this rejects the stale-name
             #       case without depending on names at all);
-            #   (c) where the `gz` CLI is available, obstacle_rock must be
+            #   (c) where the `gz` CLI is available, the rock entities must be
             #       absent from Gazebo. `gz` unavailable (None) falls back
             #       to (a)+(b), which is already strong since a spawned rock
-            #       always brings up contact_bridge via the same spawn_rock
-            #       gate.
+            #       always brings up its contact_bridge via the same
+            #       spawn_rock gate.
+            # MISSION EXTENSION (2026-09-06): NEITHER rock may be present --
+            # one combined key over both entities.
             _spin_for(node, min(per_check, 3.0))
-            gz_absent = _spin_until_gz_model(
-                node, OBSTACLE_MODEL_NAME, want=False, timeout_s=min(per_check, 6.0))
-            report['rock_absent_as_expected'] = (
-                not node.node_up('contact_bridge')
-                and node.count_publishers(ROCK_CONTACT_TOPIC) == 0
-                and gz_absent)
+            all_absent = True
+            for rock in ROCKS:
+                gz_absent = _spin_until_gz_model(
+                    node, rock['entity'], want=False, timeout_s=min(per_check, 6.0))
+                if not (not node.node_up(rock['bridge_node'])
+                        and node.count_publishers(rock['contact_topic']) == 0
+                        and gz_absent):
+                    all_absent = False
+            report['rock_absent_as_expected'] = all_absent
 
     node.destroy_node()
     if owns_rclpy:

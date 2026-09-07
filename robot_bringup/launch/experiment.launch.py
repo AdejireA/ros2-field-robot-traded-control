@@ -8,15 +8,27 @@ file's docstring for the full wiring and the "smoother auto-echo" fix)
 PLUS, new for this phase:
   - cmd_vel_gate        — Condition C command-stream-loss injection
   - experiment_recorder — sim-clock raw event trace -> event_csv_path
-  - keyboard_teleop     — always launched (manual/diagnostic use; the
-                           historical full_system.launch.py never launched
-                           it — see PROJECT_JOURNEY.md / AUDIT.md)
+  - keyboard_teleop     — human/diagnostic teleop, launched ONLY when
+                           scripted_teleop:=false (CONDITION B TELEOP
+                           COMMAND-AUTHORITY FIX 2026-09-06, §24.14). It
+                           publishes zeros to /cmd_vel_teleop at 10 Hz for
+                           its whole lifetime when it has no interactive TTY
+                           (launched from a launch file, stdin is not a
+                           terminal), so leaving it up alongside
+                           teleop_sequence gave /cmd_vel_teleop multiple
+                           competing publishers and diluted the scripted
+                           command stream (B_SMOKE_05: commanded −0.35 rad/s,
+                           achieved ~0.02 rad/s effective). In the scripted
+                           experiment (scripted_teleop:=true, the default)
+                           teleop_sequence is the SOLE /cmd_vel_teleop
+                           publisher.
   - teleop_sequence      — scripted Condition B manoeuvre (scripted_teleop:=true)
-  - obstacle_rock spawn + its contact bridge — spawn_rock:=true ONLY
-                           (Phase B1-fix blocker #1: the rock is no longer
-                           embedded in farm.sdf, so Conditions A/C run the
-                           shared route completely unobstructed by default;
-                           pass spawn_rock:=true for Condition B trials)
+  - obstacle_rock_c1 + obstacle_rock_c3 spawn + their two contact bridges —
+                           spawn_rock:=true ONLY (Phase B1-fix blocker #1 +
+                           MISSION EXTENSION 2026-09-06: the rocks are not in
+                           farm.sdf, so Conditions A/C run the shared route
+                           completely unobstructed; Condition B spawns BOTH
+                           rocks for its two intervention instances B1/B2)
 
 Arguments:
   use_sim_time    (default true)
@@ -43,7 +55,7 @@ Quick-start (Condition B — spawns the rock):
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
@@ -91,37 +103,60 @@ def generate_launch_description():
     # (was 5 s, now matching the Nav2 delay below) just avoids a burst of
     # pointless early retries; `create`'s own retry loop is what actually
     # guarantees the spawn once Gazebo has finished loading.
-    spawn_rock_action = TimerAction(
+    # MISSION EXTENSION (2026-09-06, EXPERIMENT_PROTOCOL.md §24): Condition B
+    # now has TWO intervention obstructions in one mission -- B1 in Corridor 1
+    # and B2 in Corridor 3. They reuse the SAME model.sdf geometry but MUST
+    # be spawned under DISTINCT Gazebo entity names, because gz-sim scopes a
+    # contact sensor's topic by the entity name -- distinct names give two
+    # distinct contact topics with no SDF change. These entity names + poses
+    # must stay in sync with experiment_common.INTERVENTIONS (the single
+    # source of truth); the launch file can't import that module from
+    # share/, so the values are mirrored here with this note.
+    #   B1  obstacle_rock_c1  x=-6.70  (CORRIDOR1_X -6.0 + offset -0.70)
+    #   B2  obstacle_rock_c3  x= 1.30  (CORRIDOR3_X  2.0 + offset -0.70)
+    ROCKS = [
+        ('obstacle_rock_c1', '-6.70'),
+        ('obstacle_rock_c3', '1.30'),
+    ]
+
+    def _contact_topic(entity):
+        return (f'/world/farm_world/model/{entity}/link/link'
+                f'/sensor/rock_contact/contact')
+
+    spawn_rock_actions = TimerAction(
         period=10.0,
         actions=[
             Node(
                 package='ros_gz_sim',
                 executable='create',
-                name='spawn_obstacle_rock',
+                name=f'spawn_{entity}',
                 output='screen',
                 arguments=['-world', 'farm_world',
-                           '-file', rock_model_path, '-name', 'obstacle_rock',
-                           '-x', '1.30', '-y', '0.0', '-z', '0.15'],
+                           '-file', rock_model_path, '-name', entity,
+                           '-x', xstr, '-y', '0.0', '-z', '0.15'],
                 condition=IfCondition(spawn_rock),
             )
+            for entity, xstr in ROCKS
         ],
     )
 
-    # Contact-sensor bridge (blocker #12, collision evidence) — only
-    # meaningful when the rock exists, so gated the same way. The topic
-    # simply never exists if the rock was never spawned.
-    contact_bridge = Node(
-        package='ros_gz_bridge',
-        executable='parameter_bridge',
-        name='contact_bridge',
-        output='screen',
-        arguments=[
-            '/world/farm_world/model/obstacle_rock/link/link/sensor/rock_contact/contact'
-            '@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts',
-        ],
-        parameters=[{'use_sim_time': use_sim_time}],
-        condition=IfCondition(spawn_rock),
-    )
+    # Contact-sensor bridges (blocker #12, collision evidence) — one per rock,
+    # gated the same way. Each topic simply never exists if the rocks were
+    # never spawned.
+    contact_bridges = [
+        Node(
+            package='ros_gz_bridge',
+            executable='parameter_bridge',
+            name=f'contact_bridge_{entity.split("_")[-1]}',
+            output='screen',
+            arguments=[
+                _contact_topic(entity) + '@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts',
+            ],
+            parameters=[{'use_sim_time': use_sim_time}],
+            condition=IfCondition(spawn_rock),
+        )
+        for entity, _ in ROCKS
+    ]
 
     # ── 1. Simulation (Gazebo + robot + bridge) ───────────────────────────
     simulation = IncludeLaunchDescription(
@@ -158,13 +193,23 @@ def generate_launch_description():
         parameters=[{'use_sim_time': use_sim_time, 'event_csv_path': event_csv_path}],
     )
 
-    # ── 5. Keyboard teleop — always available (manual/diagnostic, P6) ─────
+    # ── 5. Keyboard teleop — human/diagnostic ONLY (scripted_teleop:=false) ─
+    # CONDITION B TELEOP COMMAND-AUTHORITY FIX (2026-09-06, §24.14): gated
+    # OFF for the scripted experiment. keyboard_teleop publishes a 10 Hz
+    # zero-Twist stream to /cmd_vel_teleop whenever it lacks an interactive
+    # TTY (i.e. always, when launched from a launch file), so running it next
+    # to teleop_sequence makes /cmd_vel_teleop a multi-publisher topic and
+    # arbitration_node forwards whichever sample arrived last -- the scripted
+    # angular command gets diluted by zeros. In scripted mode teleop_sequence
+    # must be the SOLE publisher (reset_trial.py now enforces this:
+    # keyboard_teleop_absent + teleop_exclusive_publisher).
     keyboard = Node(
         package='teleop_node',
         executable='keyboard_teleop',
         name='keyboard_teleop',
         output='screen',
         parameters=[{'use_sim_time': use_sim_time}],
+        condition=UnlessCondition(scripted_teleop),
     )
 
     # ── 6. Scripted teleop sequence (Condition B) ──────────────────────────
@@ -205,8 +250,9 @@ def generate_launch_description():
         DeclareLaunchArgument('scripted_teleop', default_value='true',
                               description='true = launch teleop_sequence.py for Condition B'),
         DeclareLaunchArgument('spawn_rock', default_value='false',
-                              description='true = spawn obstacle_rock + its contact bridge '
-                                          '(Condition B / intervention only)'),
+                              description='true = spawn BOTH Condition B obstruction rocks '
+                                          '(obstacle_rock_c1, obstacle_rock_c3) + their '
+                                          'contact bridges (Condition B / intervention only)'),
         DeclareLaunchArgument(
             'map_file',
             default_value='/home/ssrlserg1/ros2_ws/src/nav2_config/maps/farm_map.yaml'),
@@ -217,7 +263,7 @@ def generate_launch_description():
         recorder,
         keyboard,
         teleop_sequence,
-        spawn_rock_action,
-        contact_bridge,
+        spawn_rock_actions,
+        *contact_bridges,
         navigation,
     ])

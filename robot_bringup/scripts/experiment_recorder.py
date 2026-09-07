@@ -28,11 +28,13 @@ map->base_link via tf2 (experiment_common.MapPoseTracker) and logs it as
 topic /pose_map (pos_x, pos_y, yaw), independent of and in addition to the
 raw /odom (odom-frame) rows.
 
-Phase B1-fix (blocker #12, collision evidence): if the Condition B rock is
-spawned (experiment.launch.py, spawn_rock:=true) its contact sensor is
-bridged to ROS on a fixed topic; this node logs every non-empty contact
-event as /contact/obstacle_rock. The subscription is unconditional — for
-Condition A/C trials the topic simply never publishes.
+Phase B1-fix (blocker #12, collision evidence): if the Condition B rocks are
+spawned (experiment.launch.py, spawn_rock:=true) each rock's contact sensor
+is bridged to ROS; this node logs every non-empty contact event as
+/contact/<entity> (MISSION EXTENSION 2026-09-06: two rocks --
+/contact/obstacle_rock_c1 and /contact/obstacle_rock_c3 -- one per
+intervention instance B1/B2). The subscriptions are unconditional — for
+Condition A/C trials the topics simply never publish.
 RUNTIME CONDITION B READINESS FIX (2026-09-05): that gz-sim Harmonic
 contact sensor is EVENT-DRIVEN — it publishes a Contacts message only on a
 real physical contact, NOT a periodic empty heartbeat (runtime-proven: an
@@ -79,7 +81,16 @@ try:
 except ImportError:
     _HAVE_CONTACTS = False
 
-CONTACT_TOPIC = '/world/farm_world/model/obstacle_rock/link/link/sensor/rock_contact/contact'
+# MISSION EXTENSION (2026-09-06): Condition B now spawns TWO rocks
+# (obstacle_rock_c1, obstacle_rock_c3) for its two intervention instances.
+# Each has its own gz contact topic (scoped by entity name) and its own CSV
+# 'topic' label (/contact/<entity>). experiment_common.INTERVENTIONS is the
+# single source of truth for both.
+CONTACT_TOPICS = [(iv['id'], iv['contact_topic'], iv['contact_log_topic'])
+                  for iv in ec.INTERVENTIONS]
+# Back-compat: the pre-extension single topic/label (== the B2 / Corridor-3
+# instance), still referenced by older analysis paths.
+CONTACT_TOPIC = ec.INTERVENTIONS[1]['contact_topic']
 
 # Only these node names' /rosout lines are kept — enough to catch
 # arbitration_node's dead-man warning line and this experiment's own nodes,
@@ -172,12 +183,20 @@ class ExperimentRecorder(Node):
         self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose',
                                   self._amcl_pose_cb, amcl_pose_qos)
 
-        self._last_contact_alive_t = None
+        # MISSION EXTENSION (2026-09-06): one subscription + one chain-tick
+        # state entry per Condition B rock. self._contact_state[id] carries
+        # the gz topic (for count_publishers) and the CSV label.
+        self._contact_state = {
+            cid: {'topic': topic, 'log_topic': log_topic, 'last_pub_count': None}
+            for cid, topic, log_topic in CONTACT_TOPICS
+        }
         if _HAVE_CONTACTS:
-            self.create_subscription(Contacts, CONTACT_TOPIC, self._contact_cb, 10)
+            for cid, topic, log_topic in CONTACT_TOPICS:
+                self.create_subscription(
+                    Contacts, topic, self._mk_contact_cb(log_topic), 10)
         else:
             self.get_logger().warn(
-                'ros_gz_interfaces not importable — /contact/obstacle_rock will not be recorded')
+                'ros_gz_interfaces not importable — /contact/<rock> will not be recorded')
 
         # RUNTIME CONDITION B READINESS FIX (2026-09-05): the gz-sim Harmonic
         # contact sensor is EVENT-DRIVEN, not a heartbeat -- an untouched but
@@ -190,7 +209,6 @@ class ExperimentRecorder(Node):
         # relaying a real gz sensor) as /contact/obstacle_rock
         # sensor_chain_publishers, written on change only. Actual Contacts
         # messages are now reserved purely for collision evidence.
-        self._last_contact_pub_count = None
         self.create_timer(1.0, self._contact_chain_tick)
 
         self._map_pose = ec.MapPoseTracker(self)
@@ -310,41 +328,39 @@ class ExperimentRecorder(Node):
     def _contact_chain_tick(self):
         # RUNTIME CONDITION B READINESS FIX (2026-09-05): positive "sensor
         # chain available" marker, since the event-driven sensor emits
-        # nothing while untouched. Written only when the publisher count
-        # changes (so a whole trial adds a handful of rows, not hundreds).
-        try:
-            n = self.count_publishers(CONTACT_TOPIC)
-        except Exception:
-            return
-        if n == self._last_contact_pub_count:
-            return
-        self._last_contact_pub_count = n
-        sid, st, wt = self._begin_message()
-        self._write_row(sid, st, wt, '/contact/obstacle_rock',
-                        'sensor_chain_publishers', str(n))
+        # nothing while untouched. Written per rock, only when that rock's
+        # publisher count changes (so a whole trial adds a handful of rows).
+        # MISSION EXTENSION (2026-09-06): one row stream per rock.
+        for s in self._contact_state.values():
+            try:
+                n = self.count_publishers(s['topic'])
+            except Exception:
+                continue
+            if n == s['last_pub_count']:
+                continue
+            s['last_pub_count'] = n
+            sid, st, wt = self._begin_message()
+            self._write_row(sid, st, wt, s['log_topic'],
+                            'sensor_chain_publishers', str(n))
 
-    def _contact_cb(self, msg):
+    def _mk_contact_cb(self, log_topic):
         # Phase B1-fix2 (blocker #15) + RUNTIME CONDITION B READINESS FIX
-        # (2026-09-05): an ACTUAL contact is always recorded in full
-        # immediately (pairs, n_points) — this is the ONLY meaning a
-        # Contacts message carries: a real physical contact occurred. The
-        # gz-sim Harmonic sensor here is event-driven and does NOT emit a
-        # periodic empty heartbeat (runtime-proven), so the empty-message
-        # branch below is now only opportunistic; "sensor chain was up" is
-        # established by the separate sensor_chain_publishers rows
-        # (_contact_chain_tick), not by empty-message rows.
-        now = self._now()
-        if msg.contacts:
+        # (2026-09-05): a Contacts message means ONE thing only -- a real
+        # physical contact occurred -- so it is recorded in full (pairs,
+        # n_points) under this rock's own CSV label. "Sensor chain was up" is
+        # established solely by the sensor_chain_publishers rows
+        # (_contact_chain_tick); the event-driven gz-sim Harmonic sensor
+        # emits no empty heartbeat (runtime-proven), so there is no
+        # empty-message branch.
+        def cb(msg):
+            if not msg.contacts:
+                return
             sid, st, wt = self._begin_message()
             pairs = ';'.join(
                 f'{c.collision1.name}~{c.collision2.name}' for c in msg.contacts)
-            self._write_row(sid, st, wt, '/contact/obstacle_rock', 'pairs', pairs)
-            self._write_row(sid, st, wt, '/contact/obstacle_rock', 'n_points', str(len(msg.contacts)))
-            self._last_contact_alive_t = now
-        elif self._last_contact_alive_t is None or now - self._last_contact_alive_t > 1.0:
-            sid, st, wt = self._begin_message()
-            self._write_row(sid, st, wt, '/contact/obstacle_rock', 'n_points', '0')
-            self._last_contact_alive_t = now
+            self._write_row(sid, st, wt, log_topic, 'pairs', pairs)
+            self._write_row(sid, st, wt, log_topic, 'n_points', str(len(msg.contacts)))
+        return cb
 
     def _map_pose_tick(self):
         pose = self._map_pose.get_pose()

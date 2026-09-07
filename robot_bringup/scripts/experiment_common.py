@@ -16,8 +16,19 @@ import math
 
 N = math.pi / 2       # yaw: facing +Y (north)
 S = -math.pi / 2       # yaw: facing -Y (south)
+W = math.pi           # yaw: facing -X (west) -- RTH leg along the south headland
 
 SPAWN = (-9.5, -10.0, N)   # farm.sdf robot spawn pose (unchanged by this phase)
+HOME = (SPAWN[0], SPAWN[1])  # RTH target (position only -- heading at home is
+                              # not a scientific criterion, see EXPERIMENT_PROTOCOL.md §7/§24)
+HOME_POSITION_TOLERANCE_M = 0.40  # m -- RTH "arrived home" bound. Deliberately
+                                    # between nav2_params.yaml's own
+                                    # xy_goal_tolerance (0.25, the tightest the
+                                    # controller itself targets) and
+                                    # reset_trial.py's generous
+                                    # SPAWN_POSE_TOLERANCE_M (1.0). A run that
+                                    # ends farther than this from HOME is
+                                    # home_position_mismatch.
 
 # ─── Common THREE-AISLE scouting route (all 3 conditions share this) ──────
 # Phase B1-fix (three-aisle redesign, superseding the earlier two-aisle
@@ -59,7 +70,22 @@ SPAWN = (-9.5, -10.0, N)   # farm.sdf robot spawn pose (unchanged by this phase)
 #      Nav2 reporting the rotation goal SUCCEEDED is not, by itself, taken
 #      as proof the heading is actually correct.
 #
-# 8 waypoints (= 8 legs, counting the spawn->route[0] leg as leg 0). Every
+# MISSION EXTENSION (2026-09-06 -- see EXPERIMENT_PROTOCOL.md §24): the
+# three-corridor route (C1 north, C2 south, C3 north, stop at (2.0, 10.7))
+# was judged incomplete for a *scouting* mission -- five crop ridges
+# (x = -8, -4, 0, 4, 8) create FOUR navigable corridors (C1 x=-6, C2 x=-2,
+# C3 x=+2, C4 x=+6), and a scout that never visits C4 and never returns
+# home is not a full sortie. The route now scouts all four corridors
+# exactly once in a serpentine/boustrophedon pattern
+#   HOME -> C1 N -> (north headland) -> C2 S -> (south headland) ->
+#   C3 N -> (north headland) -> C4 S -> (RTH westbound along the south
+#   headland) -> HOME
+# and then returns to the spawn pose. RTH is EXPLICIT waypoints through
+# known-free south-headland space (y = -10.7, 1.2 m clear of every ridge
+# end, same as the existing headland legs) -- never a diagonal shortcut
+# across crop rows. Already-scouted corridors are not re-driven during RTH.
+#
+# 15 waypoints (= 15 legs, counting the spawn->route[0] leg as leg 0). Every
 # leg is still axis-aligned (constant x OR constant y) or a pure in-place
 # rotation (constant x AND y), so each leg is safe against ridge contact BY
 # CONSTRUCTION, not by trusting the planner to route around a mapped
@@ -78,15 +104,26 @@ SPAWN = (-9.5, -10.0, N)   # farm.sdf robot spawn pose (unchanged by this phase)
 #     region around the wall (nav2_params.yaml).
 # See EXPERIMENT_PROTOCOL.md §2 for the full per-leg derivation and margins.
 ROUTE = [
-    ('corridor1_join',         -6.0, -10.0, N),  # leg 0: spawn -> here, lateral within south headland
-    ('corridor1_north_end',    -6.0,  10.7, N),  # leg 1: straight up Corridor 1
-    ('north_headland_lateral', -2.0,  10.7, N),  # leg 2: lateral within north headland, heading UNCHANGED (still N)
-    ('corridor2_align_south',  -2.0,  10.7, S),  # leg 3: pure in-place rotation onto SOUTH, same (x,y) as leg 2
-    ('corridor2_south_end',    -2.0, -10.7, S),  # leg 4: straight down Corridor 2 -- Condition C trigger region
-    ('south_headland_lateral',  2.0, -10.7, S),  # leg 5: lateral within south headland, heading UNCHANGED (still S)
-    ('corridor3_align_north',   2.0, -10.7, N),  # leg 6: pure in-place rotation onto NORTH, same (x,y) as leg 5
-    ('corridor3_north_finish',  2.0,  10.7, N),  # leg 7: straight up Corridor 3 -- Condition B trigger region; mission finish
+    ('corridor1_join',            -6.0, -10.0, N),  # leg 0: spawn -> here, lateral within south headland
+    ('corridor1_north_end',       -6.0,  10.7, N),  # leg 1: straight up Corridor 1 -- Condition B intervention B1 trigger region
+    ('north_headland_lateral',    -2.0,  10.7, N),  # leg 2: lateral within north headland, heading UNCHANGED (still N)
+    ('corridor2_align_south',     -2.0,  10.7, S),  # leg 3: pure in-place rotation onto SOUTH, same (x,y) as leg 2
+    ('corridor2_south_end',       -2.0, -10.7, S),  # leg 4: straight down Corridor 2 -- Condition C trigger region
+    ('south_headland_lateral',     2.0, -10.7, S),  # leg 5: lateral within south headland, heading UNCHANGED (still S)
+    ('corridor3_align_north',      2.0, -10.7, N),  # leg 6: pure in-place rotation onto NORTH, same (x,y) as leg 5
+    ('corridor3_north_finish',     2.0,  10.7, N),  # leg 7: straight up Corridor 3 -- Condition B intervention B2 trigger region (label kept for compat; no longer the mission finish)
+    ('north_headland_lateral_c4',  6.0,  10.7, N),  # leg 8: lateral within north headland onto C4, heading UNCHANGED (still N)
+    ('corridor4_align_south',      6.0,  10.7, S),  # leg 9: pure in-place rotation onto SOUTH, same (x,y) as leg 8
+    ('corridor4_south_finish',     6.0, -10.7, S),  # leg 10: straight down Corridor 4
+    ('rth_align_west',             6.0, -10.7, W),  # leg 11: pure in-place rotation onto WEST, same (x,y) as leg 10
+    ('rth_south_headland_west',   -9.5, -10.7, W),  # leg 12: RTH -- westbound along the south headland (y=-10.7, 1.2 m clear of every ridge end)
+    ('rth_align_home',            -9.5, -10.7, N),  # leg 13: pure in-place rotation onto NORTH, same (x,y) as leg 12
+    ('home',                      -9.5, -10.0, N),  # leg 14: short final approach to the spawn/HOME pose -- mission finish (A/B)
 ]
+
+# Waypoint-name groups used by run_experiment.py / analyse_experiment.py so
+# nothing hard-codes a route index (RUNTIME FIX 2026-09-05 convention, kept):
+RTH_WAYPOINTS = ('rth_align_west', 'rth_south_headland_west', 'rth_align_home', 'home')
 
 # RUNTIME FIX (2026-09-05): every long corridor leg that follows a staged
 # in-place rotation must be preceded by a positive tf2 MAP-frame heading
@@ -96,6 +133,9 @@ ROUTE = [
 ALIGNMENT_CHECKS = {
     'corridor2_align_south': S,
     'corridor3_align_north': N,
+    'corridor4_align_south': S,   # MISSION EXTENSION (2026-09-06): C3->C4 staged transition
+    'rth_align_west': W,          # MISSION EXTENSION: rotate onto the westbound RTH leg
+    'rth_align_home': N,          # MISSION EXTENSION: rotate back onto north before the final home approach
 }
 # rad -- matches nav2_params.yaml's own yaw_goal_tolerance (0.25). Recorded
 # for reference/cross-check only (nav2_params.yaml itself is not touched by
@@ -218,33 +258,130 @@ def route_index(route, label):
             return i
     raise KeyError(f'route_index: no waypoint named {label!r} in route')
 
-# ─── Condition B obstruction (obstacle_rock) — CORRIDOR 3 ─────────────────
-# Phase B1-fix: relocated from Corridor 1 to Corridor 3 (was OBSTRUCTION_CENTER
-# (-6.85, 0.0) / BYPASS_OFFSET_X -5.4 under the two-aisle route) so the robot
-# completes substantial unobstructed autonomous scouting (all of C1 north,
-# C2 south, and the headland transitions) before ever encountering it, and
-# so Condition A/C (which never spawn the rock) and Condition B's own
-# pre-intervention legs are byte-for-byte identical routes. Same corridor
-# width everywhere (4.0 m spacing, 3.40 m physical free span in every
-# corridor), so the SAME asymmetric-offset geometry recurs at the new x:
-OBSTRUCTION_NAME = 'obstacle_rock'
-# RUNTIME CONDITION B GEOMETRY REDESIGN (2026-09-05): the first successful
-# Condition B run showed the 1.3 m rock (38% of the 3.40 m corridor) looked
-# narrow enough that Nav2 could plausibly have squeezed past unaided,
-# weakening the experimental justification for the takeover. Widened to
-# 2.0 m (58.8% of the corridor) with the west face FLUSH against ridge r2's
-# surface (x=0.30) -- there is now no west gap at all -- leaving exactly one
-# deliberate bypass on the east. See EXPERIMENT_PROTOCOL.md §3.
-OBSTRUCTION_CENTER = (1.30, 0.0)      # m, map frame (span x in [0.30, 2.30])
-OBSTRUCTION_WIDTH_X = 2.0             # m, across the corridor (blocking dimension)
-OBSTRUCTION_DEPTH_Y = 0.5             # m, along the corridor (unchanged)
-
+# ─── Corridor centre-lines (five ridges at x = -8,-4,0,4,8 -> four corridors) ─
 CORRIDOR1_X = -6.0
 CORRIDOR2_X = -2.0
 CORRIDOR3_X = 2.0
-CORRIDOR4_X = 6.0                     # unused by the route; recorded for completeness
+CORRIDOR4_X = 6.0                     # MISSION EXTENSION (2026-09-06): now scouted
 RIDGE_HALF_WIDTH_GROUND = 0.30        # m, visible ridge half-width at soil line
                                         # (FARM_REDESIGN_NOTES.md §3.1)
+GZ_WORLD_NAME = 'farm_world'          # farm.sdf <world name=...>
+
+# ─── Condition B obstruction (obstacle_rock) — TWO equivalent interventions ──
+# Phase B1-fix relocated a single rock from Corridor 1 to Corridor 3. MISSION
+# EXTENSION (2026-09-06, EXPERIMENT_PROTOCOL.md §24): Condition B now contains
+# TWO intervention events in ONE full mission -- B1 in Corridor 1 and B2 in
+# Corridor 3 -- so a trial exercises the takeover twice. B1 and B2 are PAIRED
+# INSTANCES within one Condition-B mission, NOT separate experimental
+# conditions. Both C1 and C3 are traversed NORTHBOUND, so the SAME rock
+# geometry and the SAME scripted teleop manoeuvre are reused verbatim,
+# translated only in x -- northbound-vs-southbound is never introduced as a
+# confound.
+#
+# The rock geometry itself is unchanged from the 2026-09-05 redesign
+# (EXPERIMENT_PROTOCOL.md §3): 2.0 m across the corridor (58.8% of the 3.40 m
+# free span), west face flush against the west ridge, one deliberate east
+# bypass (1.40 m gap). Every intervention instance is defined by the SAME two
+# relative offsets from its corridor centre-line:
+OBSTRUCTION_NAME = 'obstacle_rock'   # model dir / SDF; spawned entity names differ (see INTERVENTIONS)
+OBSTRUCTION_WIDTH_X = 2.0             # m, across the corridor (blocking dimension)
+OBSTRUCTION_DEPTH_Y = 0.5             # m, along the corridor
+OBSTRUCTION_HEIGHT_Z = 0.30          # m, unclimbable
+OBSTRUCTION_Y = 0.0                  # m, map frame -- field midline, both instances
+OBSTRUCTION_OFFSET_FROM_CENTRE_X = -0.70   # rock centre, relative to corridor centre-line
+BYPASS_OFFSET_FROM_CENTRE_X = 0.90         # bypass hold x, relative to corridor centre-line
+BYPASS_SIDE = 'east'                       # +x side (both instances)
+
+
+def _contact_topic(entity_name):
+    """gz-sim publishes a contact sensor on a topic scoped by the SPAWNED
+    entity name, so two distinct entity names give two distinct topics with
+    no SDF change (this is why the two rocks must not share a name)."""
+    return (f'/world/{GZ_WORLD_NAME}/model/{entity_name}/link/link'
+            f'/sensor/rock_contact/contact')
+
+
+def _intervention(iv_id, corridor_label, corridor_x, monitored_leg):
+    entity = f'{OBSTRUCTION_NAME}_{corridor_label.lower()}'
+    return {
+        'id': iv_id,                       # 'B1' / 'B2' -- stable event label
+        'corridor': corridor_label,        # 'C1' / 'C3'
+        'corridor_x': corridor_x,
+        'rock_entity': entity,             # distinct Gazebo entity name
+        'monitored_leg': monitored_leg,    # ROUTE label whose drive is monitored for the trigger
+        'centre': (round(corridor_x + OBSTRUCTION_OFFSET_FROM_CENTRE_X, 4), OBSTRUCTION_Y),
+        'bypass_offset_x': round(corridor_x + BYPASS_OFFSET_FROM_CENTRE_X, 4),
+        'contact_topic': _contact_topic(entity),
+        'contact_log_topic': f'/contact/{entity}',   # experiment_recorder CSV 'topic' field
+    }
+
+
+# The two intervention instances, in mission order. B1 fires during the C1
+# northbound leg, B2 during the C3 northbound leg.
+INTERVENTIONS = [
+    _intervention('B1', 'C1', CORRIDOR1_X, 'corridor1_north_end'),
+    _intervention('B2', 'C3', CORRIDOR3_X, 'corridor3_north_finish'),
+]
+
+
+def intervention_by_id(iv_id):
+    for iv in INTERVENTIONS:
+        if iv['id'] == iv_id:
+            return iv
+    raise KeyError(f'intervention_by_id: no intervention {iv_id!r}')
+
+
+# Back-compat aliases -- historically single-rock code and docs referred to
+# these names; they now resolve to the B2 / Corridor-3 instance (the original
+# single-rock location), so any un-migrated reference still points at a real
+# obstruction rather than breaking.
+OBSTRUCTION_CENTER = INTERVENTIONS[1]['centre']      # (1.30, 0.0)
+OBSTRUCTION_WIDTH_X_ALIAS = OBSTRUCTION_WIDTH_X
+
+# ─── Scripted-teleop bypass phase budget (shared source of truth) ─────────
+# CONDITION B ORCHESTRATION FIX (2026-09-06): teleop_sequence.py enforces a
+# per-phase fallback timeout; run_experiment.py's OUTER wait on
+# run_teleop_sequence() must never be shorter than their SUM, or the runner
+# can hand back to AUTO and start a Nav2 resume while the scripted bypass is
+# still driving (observed in B_SMOKE_01: 45 s outer vs 69 s phase budget ->
+# ~24 s overlap -> a robot-rock collision recorded during the malformed
+# resume). Both modules now read these numbers from here so they cannot
+# drift apart. (No import cycle: teleop_sequence and run_experiment both
+# import experiment_common; experiment_common imports neither.)
+TELEOP_PHASE_TIMEOUTS_S = {
+    'STABILISE': 3.0,
+    'TURN_TO_BYPASS': 8.0,
+    'ADVANCE_BYPASS': 12.0,
+    'TURN_BACK': 8.0,
+    'ADVANCE_CLEAR': 12.0,
+    'TURN_TO_CENTRE': 8.0,
+    'ADVANCE_TO_CENTRE': 10.0,
+    'REALIGN_NORTH': 8.0,
+}
+TELEOP_PHASE_BUDGET_S = sum(TELEOP_PHASE_TIMEOUTS_S.values())     # 69.0
+# Outer wait = full phase budget + margin for the trigger round-trip,
+# STABILISE waiting on the robot to actually come to rest, 10 Hz tick
+# granularity, executor/DDS latency and /teleop_sequence/done propagation.
+# >= the ~79-80 s minimum; still far below run_experiment_trials.sh's
+# TRIAL_TIMEOUT.
+TELEOP_OUTER_TIMEOUT_MARGIN_S = 15.0
+TELEOP_OUTER_TIMEOUT_S = TELEOP_PHASE_BUDGET_S + TELEOP_OUTER_TIMEOUT_MARGIN_S   # 84.0
+
+# ─── Condition B Nav2 monitored-leg cancellation (lifecycle fix) ──────────
+# CONDITION B NAV2 LIFECYCLE FIX (2026-09-06, EXPERIMENT_PROTOCOL.md §24.11):
+# when the intervention trigger fires, run_experiment.py now EXPLICITLY
+# cancels the still-active monitored-leg Nav2 goal and waits (bounded) for
+# nav2_simple_commander's isTaskComplete() to report the task terminal
+# BEFORE any MANUAL takeover -- so the scripted bypass never runs on top of
+# a live Nav2 controller/recovery task (B_SMOKE_02). If cancellation is not
+# confirmed within this bound the intervention FAILS CLOSED (no teleop, no
+# AUTO hand-back, no resume goToPose). 5.0 s is generous: a cancelTask()
+# normally goes terminal in well under a second (one BT tick + the action
+# server acknowledging the cancel); this only has to be long enough to
+# absorb a slow BT tick / executor latency, and it is far below both the
+# teleop outer timeout (84 s) and run_experiment_trials.sh's TRIAL_TIMEOUT.
+NAV_CANCEL_CONFIRM_TIMEOUT_S = 5.0
+NAV_CANCEL_CONFIRM_POLL_S = 0.05
 
 # Two DIFFERENT robot-size numbers, kept deliberately separate (Phase B1-fix
 # blocker #8) — do not conflate them:
@@ -266,25 +403,20 @@ ROBOT_FOOTPRINT_REAL_APPROX = (0.281, 0.306)  # m (x, y), actual TurtleBot3 Waff
                                         # two numbers side by side rather than assume
                                         # ROBOT_RADIUS is the robot's real size.
 
-# Bypass geometry, Corridor 3 (RUNTIME CONDITION B GEOMETRY REDESIGN
-# 2026-09-05 -- see EXPERIMENT_PROTOCOL.md §3):
-#   free span (ridge r2 surface 0.30 .. ridge r3 surface 3.70), width 3.40 m
-#   obstruction centre 1.30 (0.70 m west of the corridor-3 centreline 2.00),
-#     span x in [0.30, 2.30] -- 2.0 m wide, 58.8% of the free span
-#   west gap (rock west face at 0.30 == ridge r2 surface)  = 0.00 m -> FLUSH,
-#                                                              no bypass here
-#   east gap (rock east face 2.30 -> ridge r3 surface 3.70) = 1.40 m -> bypass
-BYPASS_SIDE = 'east'
-BYPASS_OFFSET_X = 2.90                # m, target x during the bypass leg
-                                        # (0.90 m east of corridor-3 centreline,
-                                        #  ~centre of the 1.40 m east gap).
-                                        #  hull clearance at this x: to the rock
-                                        #  east face (2.30): 0.60 - 0.22 = 0.38 m;
-                                        #  to ridge r3 surface (3.70): 0.80 - 0.22
-                                        #  = 0.58 m. Was 2.6 with the 1.3 m rock;
-                                        #  the wider rock forced it east (the
-                                        #  robot's x=2.0 corridor line is now
-                                        #  0.30 m INSIDE the rock's east face).
+# Bypass geometry (identical for B1 and B2; RUNTIME CONDITION B GEOMETRY
+# REDESIGN 2026-09-05, EXPERIMENT_PROTOCOL.md §3 -- translated per corridor):
+#   free span per corridor = 3.40 m (west ridge surface .. east ridge surface)
+#   rock centre  = corridor_x - 0.70  (0.70 m toward the west ridge)
+#     -> 2.0 m wide, 58.8% of the free span; west face FLUSH with the west
+#        ridge surface (0.00 m gap -> no bypass there)
+#   east gap = 1.40 m  (rock east face -> east ridge surface) -> the one bypass
+#   bypass hold x = corridor_x + 0.90  (~centre of the 1.40 m east gap):
+#     hull clearance 0.60 - 0.22 = 0.38 m to the rock east face,
+#                    0.80 - 0.22 = 0.58 m to the east ridge surface.
+#   B1 (C1, centre -6.0): rock centre -6.70, bypass hold -5.10
+#   B2 (C3, centre +2.0): rock centre +1.30, bypass hold +2.90
+# Back-compat alias (single-rock code/docs): resolves to the B2 value.
+BYPASS_OFFSET_X = INTERVENTIONS[1]['bypass_offset_x']   # 2.90
 
 # ─── Intervention trigger (Condition B) -- provisional, pilot P3/P5 tunes this ─
 TRIGGER_DISTANCE_M = 1.5              # m, Euclidean robot->obstruction-centre
