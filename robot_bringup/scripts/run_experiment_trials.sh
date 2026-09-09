@@ -195,12 +195,27 @@ csv_safe() {
 # ".py" immediately follows "run_experiment" there -- see the self-audit
 # below). Every other PROC_LIST entry was re-checked against this runner's
 # own command line and confirmed NOT to be a substring of it.
-PROC_LIST=("gz sim" "gzserver" "gzclient" "rviz2" "ruby" "nav2" "bt_navigator"
+# URGENT BATCH RUNNER HARD-CLEAN PATCH (2026-09-07): the process families
+# below mirror the operator's manual hard-clean sequence that has repeatedly
+# recovered a wedged stack between smoke runs (a leftover Nav2/AMCL or Gazebo
+# process makes the next attempt see "Detected jump back in time. Clearing TF
+# buffer." and fail readiness with tf_map_to_base_link). run_experiment.py
+# and reset_trial.py are matched by their SPECIFIC "scripts/<name>\.py"
+# pattern (never bare "run_experiment", which is a substring of THIS script's
+# own name -- see the 2026-09-05 self-kill bug above); "ros2 launch" is
+# handled separately in kill_all() so self-exclusion applies.
+PROC_LIST=("gz sim" "gz-sim" "ruby.*gz" "gzserver" "gzclient" "rviz2" "nav2"
+           "parameter_bridge" "ros_gz" "amcl" "bt_navigator"
            "controller_server" "planner_server" "map_server" "lifecycle_manager"
            "robot_state_publisher" "slam_toolbox" "smoother_server" "waypoint_follower"
            "behavior_server" "velocity_smoother" "arbitration_node" "keyboard_teleop"
-           "cmd_vel_gate" "experiment_recorder" "teleop_sequence" "scripts/run_experiment\.py"
+           "cmd_vel_gate" "experiment_recorder" "teleop_sequence"
+           "scripts/run_experiment\.py" "scripts/reset_trial\.py"
            "spawn_obstacle_rock" "contact_bridge" "static_transform_publisher")
+
+# Single regex (pgrep -f) covering the same critical families, used by
+# check_no_stale_processes() to verify the hard clean actually worked.
+STALE_PROC_RE="gz sim|gz-sim|ruby.*gz|parameter_bridge|ros_gz|amcl|bt_navigator|controller_server|planner_server|smoother_server|behavior_server|lifecycle_manager|waypoint_follower|velocity_smoother|map_server|robot_state_publisher|arbitration_node|cmd_vel_gate|experiment_recorder|teleop_sequence|keyboard_teleop|spawn_obstacle_rock|contact_bridge|scripts/run_experiment\.py|scripts/reset_trial\.py"
 
 # Defensive self-protection (belt-and-suspenders, not a substitute for the
 # specific patterns above): no matter what PROC_LIST ever contains, this
@@ -217,31 +232,62 @@ safe_pkill() {
     fi
 }
 
+# URGENT BATCH RUNNER HARD-CLEAN PATCH (2026-09-07): every attempt now starts
+# from the operator's proven hard-clean baseline -- SIGKILL (not SIGTERM) the
+# whole process family straight away, then restart the ROS 2 daemon so the
+# next `ros2 node list` / discovery starts from a clean graph. This does NOT
+# redesign process handling: it still goes through safe_pkill() (which always
+# excludes $$ and $PPID -- see above), and "ros2 launch" is still killed
+# separately so it can never match this runner.
 kill_all() {
+    # 1. SIGKILL all ROS/Gazebo experiment processes (matches the operator's
+    #    `pkill -9 -f ...` sequence).
     for proc in "${PROC_LIST[@]}"; do
-        safe_pkill -TERM "$proc"
-    done
-    safe_pkill -TERM "ros2 launch"
-    sleep 10
-    for proc in "gz sim" "gzserver" "gzclient" "rviz2" "ruby"; do
         safe_pkill -9 "$proc"
     done
     safe_pkill -9 "ros2 launch"
+
+    # 2. give the OS a moment to reap them.
     sleep 5
-    if pgrep -f "gz sim" > /dev/null 2>&1; then
-        echo "[runner] WARNING: Gazebo still alive, extra wait..."
+
+    # 3. restart the ROS 2 daemon (clean discovery graph for the next stack).
+    if command -v ros2 >/dev/null 2>&1; then
+        ros2 daemon stop >/dev/null 2>&1 || true
+        sleep 2
+        ros2 daemon start >/dev/null 2>&1 || true
+    else
+        set +u
+        source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true
+        set -u
+        if command -v ros2 >/dev/null 2>&1; then
+            ros2 daemon stop >/dev/null 2>&1 || true
+            sleep 2
+            ros2 daemon start >/dev/null 2>&1 || true
+        else
+            echo "[runner] WARNING: ros2 not on PATH in kill_all(); skipped daemon restart"
+        fi
+    fi
+
+    # 4. last-ditch: if Gazebo somehow clung on, wait and SIGKILL again.
+    if pgrep -f "gz sim|gz-sim|ruby.*gz" > /dev/null 2>&1; then
+        echo "[runner] WARNING: Gazebo still alive after hard clean, extra wait..."
         sleep 10
         safe_pkill -9 "gz sim"
+        safe_pkill -9 "gz-sim"
+        safe_pkill -9 "ruby.*gz"
         sleep 5
     fi
 }
 
-# Phase B1-fix blocker #13: confirm teardown actually left nothing running
-# before the next attempt launches a fresh stack on top of stale processes.
-# Returns non-zero (and names the survivor) rather than silently proceeding.
+# Phase B1-fix blocker #13 + HARD-CLEAN PATCH (2026-09-07): confirm the hard
+# clean above actually left nothing from the critical ROS/Gazebo families
+# running before the next attempt launches a fresh stack on top of it.
+# Returns non-zero (and prints every survivor) rather than silently
+# proceeding -- the caller then records the attempt as
+# stale_process_survived_teardown and does NOT launch the next stack.
 check_no_stale_processes() {
     local survivors
-    survivors=$(pgrep -fa "gz sim|cmd_vel_gate|experiment_recorder|teleop_sequence|keyboard_teleop|arbitration_node|bt_navigator" 2>/dev/null | grep -v "run_experiment_trials.sh" || true)
+    survivors=$(pgrep -fa "$STALE_PROC_RE" 2>/dev/null | grep -v "run_experiment_trials.sh" || true)
     if [ -n "$survivors" ]; then
         echo "[runner] STALE PROCESSES SURVIVED TEARDOWN:"
         echo "$survivors"
@@ -302,15 +348,78 @@ launch_and_wait() {
     fi
 }
 
+# URGENT BATCH RUNNER HARD-CLEAN PATCH (2026-09-07), SCOPED CHANGE 2 --
+# attempt-number provenance. run_one_trial() used to hard-start every trial at
+# attempt=1, so re-running e.g. `reference 2 3 final` would OVERWRITE
+# reference_02_att1.csv / reference_02_att2.csv from the earlier interrupted
+# run. That is unacceptable for formal data. This helper reports the next
+# UNUSED absolute attempt number for a trial_id, as (max existing attempt
+# number + 1), scanning three sources:
+#   - trials_index_v2.csv  (indexed attempts, any runtime_status)
+#   - $EVENTS_DIR/<trial_id>_att<N>.csv   (event CSVs, incl. un-indexed
+#     interrupted attempts)
+#   - $LOGS_DIR/<trial_id>_att<N>.log     (log files)
+# so a partially-written, never-indexed attempt still reserves its number.
+# Dirs/index are parameters (default to the globals) purely so the numbering
+# logic is unit-testable offline -- see test_next_attempt_num.sh.
+next_attempt_num() {
+    local trial_id="$1"
+    local index_csv="${2:-$INDEX_CSV}"
+    local events_dir="${3:-$EVENTS_DIR}"
+    local logs_dir="${4:-$LOGS_DIR}"
+    local max=0 n aid rest f base
+
+    if [ -f "$index_csv" ]; then
+        while IFS=',' read -r aid rest; do
+            case "$aid" in
+                "${trial_id}_att"*)
+                    n="${aid##*_att}"
+                    case "$n" in
+                        ''|*[!0-9]*) ;;
+                        *) [ "$n" -gt "$max" ] && max="$n" ;;
+                    esac
+                    ;;
+            esac
+        done < "$index_csv"
+    fi
+
+    for f in "$events_dir/${trial_id}_att"*.csv "$logs_dir/${trial_id}_att"*.log; do
+        [ -e "$f" ] || continue
+        base="${f##*/}"
+        base="${base%.*}"
+        n="${base##*_att}"
+        case "$n" in
+            ''|*[!0-9]*) ;;
+            *) [ "$n" -gt "$max" ] && max="$n" ;;
+        esac
+    done
+
+    echo "$((max + 1))"
+}
+
 run_one_trial() {
     local trial_num="$1"
     local trial_id
     trial_id=$(printf "%s_%02d" "$CONDITION" "$trial_num")
-    local attempt=0
+
+    # SCOPED CHANGE 2: never reuse an attempt number. Start at the next
+    # unused absolute attempt for this trial_id, and interpret max_attempts
+    # as "up to 3 NEW attempts in THIS invocation" (not a lifetime cap of 3
+    # attempts ever) -- a resumed trial that already has att1/att2 recorded
+    # gets att3/att4/att5 here, and prior files are never touched.
+    local first_attempt
+    first_attempt=$(next_attempt_num "$trial_id")
+    local attempt=$((first_attempt - 1))
+    local new_attempt=0
     local max_attempts=3
 
-    while [ $attempt -lt $max_attempts ]; do
+    if [ "$first_attempt" -gt 1 ]; then
+        echo "[runner] $trial_id: prior attempts exist; resuming at att${first_attempt} (never overwriting att1..att$((first_attempt - 1)))"
+    fi
+
+    while [ $new_attempt -lt $max_attempts ]; do
         attempt=$((attempt + 1))
+        new_attempt=$((new_attempt + 1))
         local attempt_id="${trial_id}_att${attempt}"
         local event_csv="$EVENTS_DIR/${attempt_id}.csv"
         local log_file="$LOGS_DIR/${attempt_id}.log"
@@ -319,7 +428,7 @@ run_one_trial() {
 
         echo ""
         echo "============================================"
-        echo "[runner] $attempt_id (attempt $attempt/$max_attempts)"
+        echo "[runner] $attempt_id (new attempt $new_attempt/$max_attempts this run; absolute att${attempt})"
         echo "============================================"
 
         kill_all
@@ -388,9 +497,18 @@ run_one_trial() {
         fi
     done
 
-    echo "[runner] $trial_id: all $max_attempts attempts recorded as non-success in trials_index_v2.csv"
+    echo "[runner] $trial_id: all $max_attempts new attempts this run (att${first_attempt}..att${attempt}) recorded as non-success in trials_index_v2.csv"
     return 1
 }
+
+# Test hook (HARD-CLEAN PATCH 2026-09-07): sourcing this script with
+# RUN_EXPERIMENT_TRIALS_LIB_ONLY=1 loads the function definitions
+# (next_attempt_num, map_failure_reason, kill_all, ...) for offline unit
+# tests and then returns BEFORE the banner / trial loop. No effect on normal
+# execution (the variable is unset, so the guard is a no-op).
+if [ "${RUN_EXPERIMENT_TRIALS_LIB_ONLY:-0}" = "1" ]; then
+    return 0
+fi
 
 echo "================================================================"
 echo "[runner] Phase B experiment trial runner (PID: $$)"
