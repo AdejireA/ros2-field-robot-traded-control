@@ -1,277 +1,182 @@
 #!/usr/bin/env python3
 """
-Shared constants for the experiment (Condition A/B/C).
+Settings shared by the experiment scripts (Conditions A, B and C).
 
-Single source of truth for the common scouting route, the Condition B
-obstruction geometry/pose, and provisional thresholds -- imported by
-run_experiment.py, teleop_sequence.py, reset_trial.py, and
-analyse_experiment.py so the numbers cannot drift apart between them.
+The route, the positions of the rocks, the time limits and the thresholds are
+kept here so that run_experiment.py, teleop_sequence.py, reset_trial.py and
+analyse_experiment.py all use the same numbers.
 
-Installed alongside the other robot_bringup scripts (CMakeLists.txt) so it
-sits in the same directory as the executables at runtime, whether run from
-source (scripts/) or from the colcon install tree (lib/robot_bringup/).
+Positions are in metres on the map and angles are in radians. The file is
+installed next to the scripts so that they can import it.
 """
 import math
 
-N = math.pi / 2       # yaw: facing +Y (north)
-S = -math.pi / 2       # yaw: facing -Y (south)
-W = math.pi           # yaw: facing -X (west) -- RTH leg along the south headland
+N = math.pi / 2  # facing north (+y)
+S = -math.pi / 2  # facing south (-y)
+W = math.pi  # facing west (-x), for the return home
 
-SPAWN = (-9.5, -10.0, N)   # farm.sdf robot spawn pose 
-HOME = (SPAWN[0], SPAWN[1])  # RTH target (position only -- heading at home is
-                              # not a scientific criterion)
-HOME_POSITION_TOLERANCE_M = 0.40  # m -- RTH "arrived home" bound. Deliberately
-                                    # between nav2_params.yaml's own
-                                    # xy_goal_tolerance (0.25, the tightest the
-                                    # controller itself targets) and
-                                    # reset_trial.py's generous
-                                    # SPAWN_POSE_TOLERANCE_M (1.0). A run that
-                                    # ends farther than this from HOME is
-                                    # home_position_mismatch.
+SPAWN = (-9.5, -10.0, N)  # starting position in farm.sdf
+HOME = (SPAWN[0], SPAWN[1])  # where the robot must return to
+# How close to its starting point the robot must finish, in metres. It is
+# larger than Nav2's own goal tolerance (0.25) and smaller than the tolerance
+# used for the starting position check in reset_trial.py (1.0).
+HOME_POSITION_TOLERANCE_M = 0.40
 
-# ─── Common THREE-AISLE scouting route (all 3 conditions share this) ──────
-# START -> join C1 -> scout NORTH through C1 -> north headland -> enter C2 ->
-# scout SOUTH through C2 -> south headland -> enter C3 -> scout NORTH through
-# C3 -> finish.
+# Route, shared by all three conditions
 #
-# The original 6-waypoint version of this route sent each headland transition
-# as ONE combined goToPose() that simultaneously translated ~4 m laterally AND
-# reversed the robot's heading by 180 degrees. In real Nav2/DWB execution
-# (never exercised before this smoke test -- static centreline-clearance review
-# cannot see planner/controller behaviour) that combined goal let the
-# controller swing through an arc that clipped a crop ridge end during the
-# transition, and the south headland (previously y=-10.0, only 0.5 m past the
-# ridge end at y=-9.5, vs. 1.2 m on the north side) gave the controller
-# markedly less room to recover than the north headland did. Two changes,
-# ROUTE/geometry only -- no condition/injection-point redesign:
+# The robot visits each of the four corridors once and then returns to its
+# starting point (RTH, return to home):
 #
-#   1. South headland moved from y=-10.0 to y=-10.7, mirroring the north
-#      headland's y=10.7 exactly, so both turning areas get the SAME
-#      1.2 m ridge-end clearance (was 0.5 m south / 1.2 m north). See the
-#      wall/ridge clearance derivation below -- y=-10.7 is still 1.1 m
-#      inside the wall's inner face (y=-11.8) before the robot's own 0.22 m
-#      radius is subtracted, i.e. 0.88 m of hull clearance to the wall,
-#      identical to the north headland's existing (already-safe) margin.
+#   start, C1 north, C2 south, C3 north, C4 south, west along the south
+#   headland, home
 #
-#   2. Each headland transition is now staged into THREE waypoints instead
-#      of one: a lateral translate that KEEPS the corridor heading the
-#      robot already has (no combined turn-while-translating), then an
-#      explicit in-place rotation onto the next corridor's heading at the
-#      SAME (x, y), and only then does the long corridor leg begin. This
-#      keeps every individual Nav2 goal either a pure translation or a
-#      pure rotation -- never both -- so DWB has no reason to plan a wide
-#      swinging arc anywhere near a ridge end. See ALIGNMENT_CHECKS below:
-#      run_experiment.py verifies the robot's tf2 MAP-frame yaw actually
-#      reached the target heading after each rotation waypoint, via
-#      MapPoseTracker, before committing to the next long corridor leg --
-#      Nav2 reporting the rotation goal SUCCEEDED is not, by itself, taken
-#      as proof the heading is actually correct.
+# The five crop ridges are centred at x = -8, -4, 0, 4 and 8 m, which leaves
+# corridors at x = -6 (C1), -2 (C2), 2 (C3) and 6 (C4). A headland is the open
+# strip at the end of the rows where the robot turns.
 #
-# The three-corridor route (C1 north, C2 south, C3 north, stop at (2.0, 10.7))
-# was judged incomplete for a *scouting* mission -- five crop ridges (x = -8,
-# -4, 0, 4, 8) create FOUR navigable corridors (C1 x=-6, C2 x=-2, C3 x=+2, C4
-# x=+6), and a scout that never visits C4 and never returns home is not a full
-# sortie. The route now scouts all four corridors exactly once in a
-# serpentine/boustrophedon pattern
-#   HOME -> C1 N -> (north headland) -> C2 S -> (south headland) ->
-#   C3 N -> (north headland) -> C4 S -> (RTH westbound along the south
-#   headland) -> HOME
-# and then returns to the spawn pose. RTH is EXPLICIT waypoints through
-# known-free south-headland space (y = -10.7, 1.2 m clear of every ridge
-# end, same as the existing headland legs) -- never a diagonal shortcut
-# across crop rows. Already-scouted corridors are not re-driven during RTH.
+# Each waypoint is (label, x, y, heading) on the map. Between two waypoints the
+# robot either drives in a straight line along x or y, or turns on the spot. In
+# early tests a single goal that moved sideways and turned at the same time
+# made the robot swing wide and clip the end of a ridge, so the two are kept
+# separate.
 #
-# 15 waypoints (= 15 legs, counting the spawn->route[0] leg as leg 0). Every
-# leg is still axis-aligned (constant x OR constant y) or a pure in-place
-# rotation (constant x AND y), so each leg is safe against ridge contact BY
-# CONSTRUCTION, not by trusting the planner to route around a mapped
-# obstacle:
-#   - corridor legs (x=-6, x=-2, x=2) never enter a ridge's x-radius:
-#     nearest ridge (row centre-lines x=-8,-4,0,4,8) is always >=2.0 m away
-#     in x, vs. a 0.30 m ridge half-width at the ground line -> 1.70 m
-#     clearance to the ridge surface, for the entire length of the leg.
-#   - headland legs and rotations (y=10.7, y=-10.7) never enter a ridge's
-#     y-extent: ridges only exist for y in [-9.5, 9.5]; both headland
-#     y-values sit strictly outside that range (1.2 m clear) for the
-#     entire leg, regardless of x, and are themselves 1.1 m inside the
-#     wall's inner face (y=+-11.8 -- WALL_Y=12.0, 0.4 m wall thickness,
-#     generate_farm_map.py), 0.88 m of that clear of the robot's own hull
-#     (ROBOT_RADIUS=0.22) -- both well outside the inflation_radius=0.35
-#     region around the wall (nav2_params.yaml).
-# .
+# Clearances:
+# - Corridors: the ridge surface is 1.70 m from the corridor centre line (2.0 m
+#   to the ridge centre, less 0.30 m for half its width).
+# - Headlands (y = 10.7 and -10.7): 1.2 m from the ridge ends, which are at y =
+#   9.5 and -9.5, and 1.1 m from the walls. Taking off the 0.22 m robot radius
+#   leaves 0.88 m to the wall.
 ROUTE = [
-    ('corridor1_join',            -6.0, -10.0, N),  # leg 0: spawn -> here, lateral within south headland
-    ('corridor1_north_end',       -6.0,  10.7, N),  # leg 1: straight up Corridor 1 -- Condition B intervention B1 trigger region
-    ('north_headland_lateral',    -2.0,  10.7, N),  # leg 2: lateral within north headland, heading UNCHANGED (still N)
-    ('corridor2_align_south',     -2.0,  10.7, S),  # leg 3: pure in-place rotation onto SOUTH, same (x,y) as leg 2
-    ('corridor2_south_end',       -2.0, -10.7, S),  # leg 4: straight down Corridor 2 -- Condition C trigger region
-    ('south_headland_lateral',     2.0, -10.7, S),  # leg 5: lateral within south headland, heading UNCHANGED (still S)
-    ('corridor3_align_north',      2.0, -10.7, N),  # leg 6: pure in-place rotation onto NORTH, same (x,y) as leg 5
-    ('corridor3_north_finish',     2.0,  10.7, N),  # leg 7: straight up Corridor 3 -- Condition B intervention B2 trigger region (label kept for compat; no longer the mission finish)
-    ('north_headland_lateral_c4',  6.0,  10.7, N),  # leg 8: lateral within north headland onto C4, heading UNCHANGED (still N)
-    ('corridor4_align_south',      6.0,  10.7, S),  # leg 9: pure in-place rotation onto SOUTH, same (x,y) as leg 8
-    ('corridor4_south_finish',     6.0, -10.7, S),  # leg 10: straight down Corridor 4
-    ('rth_align_west',             6.0, -10.7, W),  # leg 11: pure in-place rotation onto WEST, same (x,y) as leg 10
-    ('rth_south_headland_west',   -9.5, -10.7, W),  # leg 12: RTH -- westbound along the south headland (y=-10.7, 1.2 m clear of every ridge end)
-    ('rth_align_home',            -9.5, -10.7, N),  # leg 13: pure in-place rotation onto NORTH, same (x,y) as leg 12
-    ('home',                      -9.5, -10.0, N),  # leg 14: short final approach to the spawn/HOME pose -- mission finish (A/B)
+    ('corridor1_join',            -6.0, -10.0, N),  # leg 0: from the start along the south headland
+    ('corridor1_north_end',       -6.0,  10.7, N),  # leg 1: along Corridor 1; takeover B1
+    ('north_headland_lateral',    -2.0,  10.7, N),  # leg 2: across the north headland, still facing north
+    ('corridor2_align_south',     -2.0,  10.7, S),  # leg 3: turn to face south
+    ('corridor2_south_end',       -2.0, -10.7, S),  # leg 4: along Corridor 2; Condition C command loss
+    ('south_headland_lateral',     2.0, -10.7, S),  # leg 5: across the south headland, still facing south
+    ('corridor3_align_north',      2.0, -10.7, N),  # leg 6: turn to face north
+    ('corridor3_north_finish',     2.0,  10.7, N),  # leg 7: along Corridor 3; takeover B2
+    ('north_headland_lateral_c4',  6.0,  10.7, N),  # leg 8: across the north headland, still facing north
+    ('corridor4_align_south',      6.0,  10.7, S),  # leg 9: turn to face south
+    ('corridor4_south_finish',     6.0, -10.7, S),  # leg 10: along Corridor 4
+    ('rth_align_west',             6.0, -10.7, W),  # leg 11: turn to face west
+    ('rth_south_headland_west',   -9.5, -10.7, W),  # leg 12: return along the south headland
+    ('rth_align_home',            -9.5, -10.7, N),  # leg 13: turn to face north
+    ('home',                      -9.5, -10.0, N),  # leg 14: back to the starting point
 ]
 
-# Waypoint-name groups used by run_experiment.py / analyse_experiment.py so
-# nothing hard-codes a route index:
+# The legs that make up the return home.
 RTH_WAYPOINTS = ('rth_align_west', 'rth_south_headland_west', 'rth_align_home', 'home')
 
-# Every long corridor leg that follows a staged in-place rotation must be
-# preceded by a positive tf2 MAP-frame heading check (MapPoseTracker), not just
-# Nav2's own goal-SUCCEEDED result -- see run_experiment.py's ALIGNMENT_CHECKS
-# usage in drive_plain_legs(). Maps the rotation waypoint's label to the yaw it
-# must have achieved.
+# Turns after which the heading is checked on the map before the next corridor
+# starts, with the heading expected after each one. See drive_plain_legs() in
+# run_experiment.py.
 ALIGNMENT_CHECKS = {
     'corridor2_align_south': S,
     'corridor3_align_north': N,
-    'corridor4_align_south': S,   # C3->C4 staged transition
-    'rth_align_west': W,          # rotate onto the westbound RTH leg
-    'rth_align_home': N,          # rotate back onto north before the final home approach
+    'corridor4_align_south': S,
+    'rth_align_west': W,
+    'rth_align_home': N,
 }
-# rad -- matches nav2_params.yaml's own yaw_goal_tolerance (0.25). Recorded
-# for reference/cross-check only (nav2_params.yaml itself is not touched by
-# this project) -- as of the settle-window fix below, the guard's actual
-# PASS/FAIL threshold is HEADING_ALIGNMENT_ACCEPT_TOLERANCE, not this value.
+# Nav2's own heading tolerance in radians (yaw_goal_tolerance in
+# nav2_params.yaml). Kept for reference; the check uses the value below.
 HEADING_ALIGNMENT_TOLERANCE = 0.25
 
-# The first staged-headland smoke test completed the lateral transfer and the
-# in-place rotation, and Nav2 itself reported the rotation goal SUCCEEDED, but
-# the guard's single, immediate post-SUCCEEDED TF sample measured
-# expected_yaw=-1.571 vs actual_yaw=-1.319 -- an angular error of ~0.252 rad,
-# just 0.002 rad over HEADING_ALIGNMENT_TOLERANCE (0.25). Nav2's own SUCCEEDED
-# verdict is itself only accurate to its own yaw_goal_tolerance, so a guard
-# using that SAME number as a hard pass/fail line, sampled exactly once at the
-# instant SUCCEEDED is reported, has essentially a 50% chance of reading a hair
-# on the wrong side of it even when the rotation itself was genuinely fine --
-# not evidence the rotation, the route, or Nav2's own tolerance is wrong.
-# HEADING_ALIGNMENT_ACCEPT_TOLERANCE is the guard's own, deliberately slightly
-# looser and independent acceptance threshold (0.30 rad = Nav2's 0.25 + 0.05
-# rad / ~2.9 degrees of guard margin -- still only ~17.2 degrees of maximum
-# accepted corridor-entry error, not a loosened safety margin).
-# nav2_params.yaml's actual yaw_goal_tolerance is NOT changed by this fix.
+# Largest heading error accepted by the check, in radians (about 17 degrees).
+# It is 0.05 rad wider than Nav2's tolerance. Nav2 can report success right at
+# its own limit, and in an early test a good turn measured 0.252 rad and was
+# rejected.
 HEADING_ALIGNMENT_ACCEPT_TOLERANCE = 0.30
 
-# Rather than loosen the tolerance and still take a single immediate sample,
-# the guard now samples repeatedly over a short bounded SIM-TIME settling
-# window and accepts the first sample (if any) that clears
-# HEADING_ALIGNMENT_ACCEPT_TOLERANCE -- see run_experiment.py's
-# _check_headland_alignment(). A robot that never settles within this window
-# still fails with headland_alignment_failed; this does not weaken the guard,
-# it only stops treating "SUCCEEDED was reported this exact instant" as the
-# only moment alignment may be judged.
-HEADING_ALIGNMENT_SETTLE_TIMEOUT_S = 1.5   # s, sim time
-HEADING_ALIGNMENT_POLL_S = 0.05            # s, poll cadence -- matches the
-                                             # 20 Hz MapPoseTracker update
-                                             # rate used elsewhere (mon's
-                                             # own _map_pose_tick timer)
+# How long the check keeps taking readings, in simulation time. If the robot
+# has not settled on the heading by then, the trial fails with
+# headland_alignment_failed.
+HEADING_ALIGNMENT_SETTLE_TIMEOUT_S = 1.5
+# Time between readings in seconds (20 Hz, the same rate as the position
+# tracker).
+HEADING_ALIGNMENT_POLL_S = 0.05
 
 
-# ─── AMCL readiness (no-motion refresh) ───────────────────────────────────
-# An active AMCL node is not proof that AMCL has localised, so reset_trial.py
-# asks for a fresh estimate. It records the simulation time, calls AMCL's
-# /request_nomotion_update service (std_srvs/srv/Empty) and waits for an
-# /amcl_pose stamped after that time. Checking the age of the last /amcl_pose
-# does not work: a stationary AMCL does not keep republishing it.
+# Localisation check (AMCL)
+#
+# AMCL is the Nav2 component that works out where the robot is by matching
+# laser scans to the map. It can be running without having found the robot yet,
+# so reset_trial.py asks it for a new estimate through the
+# /request_nomotion_update service and waits for a position newer than the
+# request. Waiting without asking does not work, because AMCL stops publishing
+# while the robot is still.
 AMCL_NOMOTION_SERVICE = '/request_nomotion_update'
-AMCL_NOMOTION_SERVICE_WAIT_S = 5.0     # s, wall clock -- bounded wait for the
-                                        # service itself to become available
-                                        # (AMCL advertises it on activation).
-AMCL_FRESH_UPDATE_TIMEOUT_S = 10.0     # s, wall clock -- bounded wait, after
-                                        # the service call returns, for an
-                                        # /amcl_pose whose header stamp is
-                                        # newer than the pre-request sim
-                                        # time. The observed response was
-                                        # sub-second; this is deliberately
-                                        # generous in case AMCL needs a full
-                                        # update cycle first.
-# Retained for documentation only -- NOT used as a readiness threshold any
-# more (see the no-motion refresh above); a passive age bound is the wrong
-# mechanism for a stationary robot and was replaced, not loosened.
+# Longest wait for the AMCL service to appear, in real seconds.
+AMCL_NOMOTION_SERVICE_WAIT_S = 5.0
+# Longest wait for the new position after asking, in real seconds. It normally
+# arrives in under a second.
+AMCL_FRESH_UPDATE_TIMEOUT_S = 10.0
+# Not used by the check. A limit on the age of the last position cannot work
+# for a robot that is standing still.
 AMCL_POSE_FRESHNESS_MAX_AGE_S = 2.0
-AMCL_INITIAL_POSE_POSITION_TOLERANCE_M = 1.0  # m -- same generosity as
-                                        # reset_trial.py's own
-                                        # SPAWN_POSE_TOLERANCE_M (a brief
-                                        # settle motion before the first
-                                        # check succeeds is expected and
-                                        # fine); applied here to AMCL's own
-                                        # reported /amcl_pose rather than the
-                                        # raw tf2 map->base_link lookup, so a
-                                        # position check on AMCL's belief and
-                                        # a position check on the resulting
-                                        # TF are two independently-failing
-                                        # checks, not one duplicated twice.
-AMCL_INITIAL_HEADING_TOLERANCE = HEADING_ALIGNMENT_ACCEPT_TOLERANCE  # rad;
-                                        # deliberately reuses the SAME 0.30
-                                        # rad guard tolerance already
-                                        # validated (and documented above) for
-                                        # the headland alignment checks --
-                                        # no new, unvalidated threshold is
-                                        # introduced by this fix.
+# Largest accepted distance between AMCL's position and the starting point, in
+# metres. The same limit is applied separately to the robot's position from tf2
+# (ROS 2's coordinate-frame library) in reset_trial.py.
+AMCL_INITIAL_POSE_POSITION_TOLERANCE_M = 1.0
+# Largest accepted heading error at the start, in radians. Same value as the
+# headland check.
+AMCL_INITIAL_HEADING_TOLERANCE = HEADING_ALIGNMENT_ACCEPT_TOLERANCE
 
 
 def yaw_error(a, b):
-    """Absolute angular difference between two yaws (radians, any range),
-    correctly wrapped across the +-pi boundary. Always >= 0."""
+    """Smallest angle between two headings, in radians. Always 0 or more."""
     d = (a - b + math.pi) % (2.0 * math.pi) - math.pi
     return abs(d)
 
 
 def yaw_close(a, b, tolerance=HEADING_ALIGNMENT_TOLERANCE):
-    """True if two yaws (radians, any range) are within `tolerance` of each
-    other, correctly wrapped across the +-pi boundary."""
+    """True if two headings are within `tolerance` radians of each other."""
     return yaw_error(a, b) <= tolerance
 
 
 def route_index(route, label):
-    """Index of the waypoint named `label` within `route`. Raises KeyError if not
-    found. Replaces the earlier fragile convention of hardcoding a condition's
-    injection-point leg as a literal integer (route[3], route[5], range(0, 5),
-    ...) -- expanding the headland transitions from 1 waypoint to 3 shifted
-    every later index, and a numeric assumption would have silently moved
-    Condition B/C's injection point onto the wrong leg instead of failing
-    loudly. Callers look up the named leg they actually mean instead."""
+    """Return the position of the waypoint called `label` in `route`.
+
+    Raises KeyError if there is none. Looking legs up by name means that adding
+    a waypoint cannot move an event to the wrong leg.
+    """
     for i, entry in enumerate(route):
         if entry[0] == label:
             return i
     raise KeyError(f'route_index: no waypoint named {label!r} in route')
 
-# ─── Corridor centre-lines (five ridges at x = -8,-4,0,4,8 -> four corridors) ─
+# Corridor centre lines (x)
 CORRIDOR1_X = -6.0
 CORRIDOR2_X = -2.0
 CORRIDOR3_X = 2.0
-CORRIDOR4_X = 6.0                     # Now scouted
-RIDGE_HALF_WIDTH_GROUND = 0.30        # m, visible ridge half-width at soil line
-GZ_WORLD_NAME = 'farm_world'          # farm.sdf <world name=...>
+CORRIDOR4_X = 6.0
+RIDGE_HALF_WIDTH_GROUND = 0.30  # m, half the width of a ridge at ground level
+GZ_WORLD_NAME = 'farm_world'  # world name in farm.sdf
 
-# ─── Condition B obstruction (obstacle_rock) — TWO equivalent interventions ──
-# Each Condition B mission has two takeovers: B1 in Corridor 1 and B2 in
-# Corridor 3. They are paired instances within one mission, not separate
-# conditions. Both corridors are driven northbound, so the rock geometry and
-# the bypass are the same and only x changes.
+# Condition B: the rocks
 #
-# The rock is 2.0 m across the corridor (58.8% of the 3.40 m free span), with
-# its west face flush against the west ridge and a 1.40 m gap on the east for
-# the bypass. Both instances use the same two offsets from their corridor
-# centre-line:
-OBSTRUCTION_NAME = 'obstacle_rock'   # model dir / SDF; spawned entity names differ (see INTERVENTIONS)
-OBSTRUCTION_WIDTH_X = 2.0             # m, across the corridor (blocking dimension)
-OBSTRUCTION_DEPTH_Y = 0.5             # m, along the corridor
-OBSTRUCTION_HEIGHT_Z = 0.30          # m, unclimbable
-OBSTRUCTION_Y = 0.0                  # m, map frame -- field midline, both instances
-OBSTRUCTION_OFFSET_FROM_CENTRE_X = -0.70   # rock centre, relative to corridor centre-line
-BYPASS_OFFSET_FROM_CENTRE_X = 0.90         # bypass hold x, relative to corridor centre-line
-BYPASS_SIDE = 'east'                       # +x side (both instances)
+# Each Condition B trial has two takeovers, B1 in Corridor 1 and B2 in Corridor
+# 3. They belong to the same trial and are not separate conditions. Both
+# corridors are driven north, so the rock position and the way round it are the
+# same and only x changes.
+#
+# The rock is 2.0 m wide and blocks 58.8% of the 3.40 m corridor. It touches
+# the west ridge and leaves a 1.40 m gap on the east side for the robot. The
+# offsets below are measured from the corridor centre line.
+OBSTRUCTION_NAME = 'obstacle_rock'  # model name; each rock is spawned under its own name
+OBSTRUCTION_WIDTH_X = 2.0  # m, across the corridor
+OBSTRUCTION_DEPTH_Y = 0.5  # m, along the corridor
+OBSTRUCTION_HEIGHT_Z = 0.30  # m, too high for the robot to climb
+OBSTRUCTION_Y = 0.0  # m, middle of the field
+OBSTRUCTION_OFFSET_FROM_CENTRE_X = -0.70  # rock centre
+BYPASS_OFFSET_FROM_CENTRE_X = 0.90  # robot path past the rock
+BYPASS_SIDE = 'east'  # the open side of the rock
 
 
 def _contact_topic(entity_name):
-    """gz-sim publishes a contact sensor on a topic scoped by the SPAWNED
-    entity name, so two distinct entity names give two distinct topics with
-    no SDF change (this is why the two rocks must not share a name)."""
+    """Gazebo topic of a rock's contact sensor. The topic name includes the
+    name the rock was spawned with, which is why the two rocks need different
+    names.
+    """
     return (f'/world/{GZ_WORLD_NAME}/model/{entity_name}/link/link'
             f'/sensor/rock_contact/contact')
 
@@ -279,20 +184,19 @@ def _contact_topic(entity_name):
 def _intervention(iv_id, corridor_label, corridor_x, monitored_leg):
     entity = f'{OBSTRUCTION_NAME}_{corridor_label.lower()}'
     return {
-        'id': iv_id,                       # 'B1' / 'B2' -- stable event label
-        'corridor': corridor_label,        # 'C1' / 'C3'
+        'id': iv_id,  # 'B1' or 'B2'
+        'corridor': corridor_label,  # 'C1' or 'C3'
         'corridor_x': corridor_x,
-        'rock_entity': entity,             # distinct Gazebo entity name
-        'monitored_leg': monitored_leg,    # ROUTE label whose drive is monitored for the trigger
+        'rock_entity': entity,  # name in Gazebo
+        'monitored_leg': monitored_leg,  # route leg on which the takeover happens
         'centre': (round(corridor_x + OBSTRUCTION_OFFSET_FROM_CENTRE_X, 4), OBSTRUCTION_Y),
         'bypass_offset_x': round(corridor_x + BYPASS_OFFSET_FROM_CENTRE_X, 4),
         'contact_topic': _contact_topic(entity),
-        'contact_log_topic': f'/contact/{entity}',   # experiment_recorder CSV 'topic' field
+        'contact_log_topic': f'/contact/{entity}',  # label in the recorded CSV
     }
 
 
-# The two intervention instances, in mission order. B1 fires during the C1
-# northbound leg, B2 during the C3 northbound leg.
+# The two takeovers, in the order they happen.
 INTERVENTIONS = [
     _intervention('B1', 'C1', CORRIDOR1_X, 'corridor1_north_end'),
     _intervention('B2', 'C3', CORRIDOR3_X, 'corridor3_north_finish'),
@@ -306,22 +210,18 @@ def intervention_by_id(iv_id):
     raise KeyError(f'intervention_by_id: no intervention {iv_id!r}')
 
 
-# Back-compat aliases -- earlier single-rock code and docs referred to
-# these names; they now resolve to the B2 / Corridor-3 instance (the original
-# single-rock location), so any un-migrated reference still points at a real
-# obstruction rather than breaking.
+# Shorter names for the B2 (Corridor 3) rock, used by code written for a single
+# rock.
 OBSTRUCTION_CENTER = INTERVENTIONS[1]['centre']      # (1.30, 0.0)
 OBSTRUCTION_WIDTH_X_ALIAS = OBSTRUCTION_WIDTH_X
 
-# ─── Scripted-teleop bypass phase budget (shared source of truth) ─────────
-# teleop_sequence.py enforces a per-phase fallback timeout; run_experiment.py's
-# OUTER wait on run_teleop_sequence() must never be shorter than their SUM, or
-# the runner can hand back to AUTO and start a Nav2 resume while the scripted
-# bypass is still driving (seen in a test run: 45 s outer vs 69 s phase
-# budget -> ~24 s overlap -> a robot-rock collision recorded during the
-# malformed resume). Both modules now read these numbers from here so they
-# cannot drift apart. (No import cycle: teleop_sequence and run_experiment both
-# import experiment_common; experiment_common imports neither.)
+# Time limits for the scripted drive around the rock
+#
+# teleop_sequence.py applies one limit to each phase. run_experiment.py must
+# wait at least as long as all of them together; otherwise it could hand
+# control back to Nav2 while the scripted drive is still moving the robot. In
+# an early test that ended in a collision with the rock. Both scripts read the
+# limits from here so that they always agree.
 TELEOP_PHASE_TIMEOUTS_S = {
     'STABILISE': 3.0,
     'TURN_TO_BYPASS': 8.0,
@@ -333,115 +233,84 @@ TELEOP_PHASE_TIMEOUTS_S = {
     'REALIGN_NORTH': 8.0,
 }
 TELEOP_PHASE_BUDGET_S = sum(TELEOP_PHASE_TIMEOUTS_S.values())     # 69.0
-# Outer wait = full phase budget + margin for the trigger round-trip,
-# STABILISE waiting on the robot to actually come to rest, 10 Hz tick
-# granularity, executor/DDS latency and /teleop_sequence/done propagation.
-# >= the ~79-80 s minimum; still far below run_experiment_trials.sh's
-# TRIAL_TIMEOUT.
+# Extra time added to the sum of the phase limits. It covers starting the
+# sequence, waiting for the robot to come to rest, and message delays.
 TELEOP_OUTER_TIMEOUT_MARGIN_S = 15.0
 TELEOP_OUTER_TIMEOUT_S = TELEOP_PHASE_BUDGET_S + TELEOP_OUTER_TIMEOUT_MARGIN_S   # 84.0
 
-# ─── Condition B Nav2 monitored-leg cancellation (lifecycle fix) ──────────
-# When the intervention trigger fires, run_experiment.py now EXPLICITLY cancels
-# the still-active monitored-leg Nav2 goal and waits (bounded) for
-# nav2_simple_commander's isTaskComplete() to report the task terminal BEFORE
-# any MANUAL takeover -- so the scripted bypass never runs on top of a live
-# Nav2 controller/recovery task. If cancellation is not confirmed
-# within this bound the intervention FAILS CLOSED (no teleop, no AUTO
-# hand-back, no resume goToPose). 5.0 s is generous: a cancelTask() normally
-# goes terminal in well under a second (one BT tick + the action server
-# acknowledging the cancel); this only has to be long enough to absorb a slow
-# BT tick / executor latency, and it is far below both the teleop outer timeout
-# (84 s) and run_experiment_trials.sh's TRIAL_TIMEOUT.
+# Condition B: cancelling the Nav2 goal
+#
+# Longest wait, in seconds, for Nav2 to confirm that the current goal has been
+# cancelled before the switch to MANUAL. It normally takes well under a second.
+# If there is no confirmation in this time the takeover does not start and the
+# trial fails.
 NAV_CANCEL_CONFIRM_TIMEOUT_S = 5.0
 NAV_CANCEL_CONFIRM_POLL_S = 0.05
 
-# Two DIFFERENT robot-size numbers, kept deliberately separate — do not
-# conflate them:
-ROBOT_RADIUS = 0.22                   # m, Nav2's CONFIGURED circular robot_radius
-                                        # (nav2_params.yaml local/global costmap) — what
-                                        # Nav2 itself reasons about. Used for every
-                                        # clearance number in this file, for consistency
-                                        # with Nav2's own planning assumptions.
-ROBOT_FOOTPRINT_REAL_APPROX = (0.281, 0.306)  # m (x, y), actual TurtleBot3 Waffle
-                                        # footprint. Half-diagonal ~0.208 m (<
-                                        # ROBOT_RADIUS: the circular model is slightly
-                                        # conservative corner-on) but half-width face-on is
-                                        # only ~0.14 m (< ROBOT_RADIUS by more: the circular
-                                        # model is loose face-on). NOT used to change
-                                        # nav2_params.yaml's robot_radius 
-                                        # Recorded here only so a reader can see the
-                                        # two numbers side by side rather than assume
-                                        # ROBOT_RADIUS is the robot's real size.
+# Two sizes for the same robot: the circle Nav2 uses and the real outline.
+# Robot radius in metres as set in nav2_params.yaml. Nav2 treats the robot as a
+# circle of this size, and all clearances in this file use it.
+ROBOT_RADIUS = 0.22
+# Approximate real size of the TurtleBot3 Waffle in metres (x, y), for
+# comparison only. Its corners are about 0.208 m from the centre and its sides
+# about 0.14 m, so the 0.22 m circle is slightly larger than the robot.
+ROBOT_FOOTPRINT_REAL_APPROX = (0.281, 0.306)
 
-# Bypass geometry (the same for B1 and B2, translated per corridor):
-#   free span per corridor = 3.40 m (west ridge surface .. east ridge surface)
-#   rock centre  = corridor_x - 0.70  (0.70 m toward the west ridge)
-#     -> 2.0 m wide, 58.8% of the free span; west face FLUSH with the west
-#        ridge surface (0.00 m gap -> no bypass there)
-#   east gap = 1.40 m  (rock east face -> east ridge surface) -> the one bypass
-#   bypass hold x = corridor_x + 0.90  (~centre of the 1.40 m east gap):
-#     hull clearance 0.60 - 0.22 = 0.38 m to the rock east face,
-#                    0.80 - 0.22 = 0.58 m to the east ridge surface.
-#   B1 (C1, centre -6.0): rock centre -6.70, bypass hold -5.10
-#   B2 (C3, centre +2.0): rock centre +1.30, bypass hold +2.90
-# Back-compat alias (single-rock code/docs): resolves to the B2 value.
+# Path around the rock, the same in both corridors:
+#   free width     3.40 m between the two ridge surfaces
+#   rock centre    corridor_x - 0.70, touching the west ridge
+#   gap            1.40 m between the rock and the east ridge
+#   robot path     corridor_x + 0.90
+#   clearance      0.38 m to the rock, 0.58 m to the east ridge
+#   B1             rock at x = -6.70, robot path at x = -5.10
+#   B2             rock at x = 1.30, robot path at x = 2.90
+# The name below refers to the B2 value.
 BYPASS_OFFSET_X = INTERVENTIONS[1]['bypass_offset_x']   # 2.90
 
-# ─── Intervention trigger (Condition B) -- provisional, pilot P3/P5 tunes this ─
-TRIGGER_DISTANCE_M = 1.5              # m, Euclidean robot->obstruction-centre
-                                        # distance that fires the takeover
+# Takeover trigger (Condition B)
+TRIGGER_DISTANCE_M = 1.5  # m, from the robot to the centre of the rock
 
-# ─── Odometry "stopped" / "moving" thresholds -- provisional, pilot P1 tunes these ─
+# When the robot counts as stopped or moving. The moving limits are a little
+# higher so that noise does not flip the result back and forth.
 ODOM_LINEAR_STOPPED = 0.02            # m/s
 ODOM_ANGULAR_STOPPED = 0.05           # rad/s
-ODOM_STOPPED_DEBOUNCE_SAMPLES = 4      # consecutive /odom samples (~0.2 s @ 18 Hz)
-ODOM_LINEAR_MOVING = 0.03             # m/s (hysteresis above STOPPED)
+ODOM_STOPPED_DEBOUNCE_SAMPLES = 4  # readings in a row
+ODOM_LINEAR_MOVING = 0.03  # m/s
 ODOM_ANGULAR_MOVING = 0.06            # rad/s
 
-# ─── Dead-man / gate (Condition C) ─────────────────────────────────────────
-# NOTE: this duplicates mode_arbitration/arbitration_node.py's AUTO_TIMEOUT
-# value for documentation / expected-value sanity checks ONLY.
-# arbitration_node.py does not import this module and is not modified
-# for the experiment -- there is no runtime coupling, only a numbers-should-match
-# cross-check used by analyse_experiment.py.
-ARBITRATION_AUTO_TIMEOUT = 0.5        # s
+# Condition C: cutting the command stream
+#
+# Copy of the autonomous command timeout in arbitration_node.py, used only to
+# compare measured values with the expected one. Changing it here does not
+# change the robot's behaviour.
+ARBITRATION_AUTO_TIMEOUT = 0.5  # s
 
-# The gate closes on the Corridor-2 SOUTHBOUND leg ('corridor2_south_end',
-# looked up by name with route_index()), away from the Condition B rocks, so
-# Condition C never meets them, and after Corridor 1 has shown normal
-# navigation. The gate closes the instant
-# the robot's MAP-frame y crosses GATE_CLOSE_TRIGGER_Y travelling SOUTH (y
-# decreasing) -- field centre of the ~20.7 m Corridor-2 run (y: 10.7 -> -10.0),
-# ~10.7 m of clearance from the north headland, ~10.0 m from the south one.
-GATE_CLOSE_TRIGGER_Y = 0.0            # m, MAP FRAME
-GATE_CLOSE_CORRIDOR_X = CORRIDOR2_X   # m, MAP FRAME -- sanity bound: only
-                                        # trigger while actually on the
-                                        # Corridor-2 centreline,
-                                        # not mid-transition
+# The gate closes while the robot drives south along Corridor 2, when its map y
+# falls past this value. That is the middle of the field, more than 10 m from
+# either headland. Corridor 2 has no rock, and the robot has already shown
+# normal driving in Corridor 1.
+GATE_CLOSE_TRIGGER_Y = 0.0  # m
+# Map x of the Corridor 2 centre line, in metres. The gate closes only while
+# the robot is close to it.
+GATE_CLOSE_CORRIDOR_X = CORRIDOR2_X
 GATE_CLOSE_CORRIDOR_X_TOLERANCE = 1.0  # m
 
 
 class MapPoseTracker:
-    """Live robot pose in the MAP frame via tf2 -- raw /odom pose is reported in the
-    ODOM frame, which starts near (0,0,0) at each relaunch and is rotated
-    relative to MAP by the static map->odom transform (navigation.launch.py,
-    yaw=1.5708) -- it must never be compared directly against the map-frame
-    constants in this module (ROUTE, OBSTRUCTION_CENTER, BYPASS_OFFSET_X,
-    GATE_CLOSE_TRIGGER_Y). This wraps a tf2 Buffer/TransformListener on the
-    caller's node and looks up map->base_link directly (the same pair
-    reset_trial.py already checks for readiness), rather than hand-
-    transforming the Odometry message -- simpler and always consistent with
-    whatever the TF tree currently says.
+    """Gives the robot's position on the map.
 
-    Deliberately does NOT import tf2_ros at module scope so that
-    experiment_common stays importable by tools with no live ROS/tf2
-    environment (e.g. analyse_experiment.py, which runs offline over CSVs).
+    ROS 2 describes positions in named coordinate frames. Wheel odometry
+    (/odom) uses its own frame, which starts at zero wherever the robot starts
+    and is rotated relative to the map, so it must not be compared with the map
+    coordinates in this file. tf2 is the ROS 2 library that converts between
+    frames, and this class uses it to look up the robot (base_link) in the map
+    frame.
 
-    Raw /odom LINEAR/ANGULAR VELOCITY is untouched by this class and should
-    keep being read directly from the Odometry message for stop/motion
-    detection -- twist.twist is reported in the body (child) frame, which is
-    frame-invariant here and does not need this transform.
+    Speeds are still read directly from /odom, because they are measured
+    relative to the robot itself.
+
+    tf2 is imported inside the class so that analyse_experiment.py can use this
+    file on a computer without ROS.
     """
 
     def __init__(self, node, target_frame='map', source_frame='base_link'):
@@ -453,8 +322,9 @@ class MapPoseTracker:
         self._listener = TransformListener(self._buffer, node)
 
     def get_pose(self):
-        """Returns (x, y, yaw) in the target (map) frame, or None if the
-        transform is not yet available (e.g. moments after launch)."""
+        """Return (x, y, heading) on the map, or None if it is not available
+        yet, for example just after launch.
+        """
         import rclpy.time
         try:
             t = self._buffer.lookup_transform(self._target, self._source, rclpy.time.Time())

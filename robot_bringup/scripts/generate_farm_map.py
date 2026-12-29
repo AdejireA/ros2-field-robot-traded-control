@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Generate a Nav2 occupancy grid map from known farm.sdf geometry.
+Draw the map of the field that Nav2 uses.
 
-This avoids SLAM entirely — the map is constructed directly from the
-known positions of walls, crop rows, and obstacles as defined in
-farm_world/worlds/farm.sdf.
+The positions of the walls and crop rows are known from
+farm_world/worlds/farm.sdf, so the map is drawn directly and SLAM is not needed.
 
 Usage:
   python3 generate_farm_map.py [output_dir]
@@ -21,22 +20,17 @@ WALL_X = 11.0
 WALL_Y = 12.0
 CROP_ROWS = [-8, -4, 0, 4, 8]
 
-# Each crop row is now a physical cultivation ridge (farm.sdf: crop_ridge_r0..r4)
-# carrying a dense maize row (19 plants at 1 m spacing, y = -9 .. 9). The row is
-# rasterised as ONE continuous occupied band per row rather than a discrete box
-# per plant: the ridge + dense planting is a continuous non-traversable crop-row
-# boundary, and the old discrete boxes left ~0.7 m planner-traversable gaps
-# between plants that never reflected reality. The band's x-width (0.60 m) is
-# unchanged from the old per-plant CROP_SIZE, so corridor clearance is identical
-# to the pre-ridge map. The ridge's physical collision strip (0.30 m) sits well
-# inside this band.
-ROW_BAND_WIDTH = 0.60   # m, occupied band width per crop row (x)
-ROW_BAND_HALF_Y = 9.5   # m, ridge/row half-length (y): band spans -9.5 .. 9.5
+# Each crop row is drawn as one solid band. The plants stand 1 m apart on a
+# raised ridge, so drawing them one by one would leave gaps that the planner
+# could try to drive through. The band is wider than the ridge's collision
+# shape in the simulator (0.30 m), which adds a margin.
+ROW_BAND_WIDTH = 0.60  # m, width of a crop row on the map (x)
+ROW_BAND_HALF_Y = 9.5  # m, half the length of a row (y)
 
-# Intentionally empty. The two Condition B rocks (experiment_common.INTERVENTIONS)
-# are spawned at run time by experiment.launch.py and are left out of the
-# planning map, and the costmap obstacle layer is off. Nav2 therefore plans
-# straight through them and does not avoid them by itself, so the operator
+# Empty on purpose. The two Condition B rocks are added while the simulation is
+# running and are not drawn on the map, and Nav2's obstacle layer is off. Nav2
+# therefore plans straight through them, and the operator has to drive the
+# robot past.
 OBSTACLES = []
 
 RESOLUTION = 0.05  # m/pixel
@@ -77,7 +71,7 @@ def main():
     draw_wall(grid, -WALL_X, -WALL_Y, -WALL_X, WALL_Y, 0.4)
     draw_wall(grid, WALL_X, -WALL_Y, WALL_X, WALL_Y, 0.4)
 
-    # Crop rows — one continuous occupied band per ridge/row
+    # Crop rows, one solid band each
     for rx in CROP_ROWS:
         draw_box(grid, rx, 0.0, ROW_BAND_WIDTH, 2 * ROW_BAND_HALF_Y)
 

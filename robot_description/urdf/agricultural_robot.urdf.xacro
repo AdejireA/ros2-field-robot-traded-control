@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <robot name="agricultural_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <!-- ===== Robot dimensions ===== -->
+  <!-- Robot dimensions -->
   <xacro:property name="base_length"     value="0.60"/>
   <xacro:property name="base_width"      value="0.40"/>
   <xacro:property name="base_height"     value="0.20"/>
@@ -13,16 +13,14 @@
   <xacro:property name="robot_mass"      value="25.0"/>
   <xacro:property name="wheel_mass"      value="2.0"/>
 
-  <!-- ===== Materials ===== -->
+  <!-- Materials -->
   <material name="orange"><color rgba="0.88 0.47 0.10 1.0"/></material>
   <material name="black"> <color rgba="0.10 0.10 0.10 1.0"/></material>
   <material name="grey">  <color rgba="0.55 0.55 0.55 1.0"/></material>
   <material name="blue">  <color rgba="0.20 0.40 0.80 1.0"/></material>
   <material name="white"> <color rgba="0.90 0.90 0.90 1.0"/></material>
 
-  <!-- ===================================================
-       BASE_FOOTPRINT  (ground-level root frame)
-       =================================================== -->
+  <!-- base_footprint (ground-level root frame) -->
   <link name="base_footprint"/>
 
   <joint name="base_footprint_joint" type="fixed">
@@ -31,9 +29,7 @@
     <origin xyz="0 0 ${wheel_radius}" rpy="0 0 0"/>
   </joint>
 
-  <!-- ===================================================
-       BASE_LINK  (robot body)
-       =================================================== -->
+  <!-- base_link (robot body) -->
   <link name="base_link">
     <visual>
       <origin xyz="0 0 ${base_height/2}" rpy="0 0 0"/>
@@ -55,11 +51,9 @@
     </inertial>
   </link>
 
-  <!-- ===================================================
-       DRIVE WHEELS (continuous joints)
+  <!-- Drive wheels (continuous joints)
        rpy="-pi/2 0 0" rotates cylinder z-axis → parent y-axis
-       axis="0 0 1" then spins around that (parent-y = world-y)
-       =================================================== -->
+       axis="0 0 1" then spins around that (parent-y = world-y) -->
   <xacro:macro name="wheel" params="name y_sign">
     <link name="${name}_wheel">
       <visual>
@@ -94,9 +88,7 @@
   <xacro:wheel name="left"  y_sign=" 1"/>
   <xacro:wheel name="right" y_sign="-1"/>
 
-  <!-- ===================================================
-       REAR CASTER (passive, frictionless)
-       =================================================== -->
+  <!-- Rear caster (passive, frictionless) -->
   <link name="caster_wheel">
     <visual>
       <geometry><sphere radius="${caster_radius}"/></geometry>
@@ -122,9 +114,7 @@
     <material>Gazebo/Grey</material>
   </gazebo>
 
-  <!-- ===================================================
-       2-D LIDAR  (mounted on top of body)
-       =================================================== -->
+  <!-- 2D lidar (mounted on top of body) -->
   <link name="lidar_link">
     <visual>
       <geometry><cylinder radius="0.05" length="0.07"/></geometry>
@@ -144,9 +134,7 @@
     <origin xyz="0 0 ${base_height + 0.035}" rpy="0 0 0"/>
   </joint>
 
-  <!-- ===================================================
-       FRONT CAMERA
-       =================================================== -->
+  <!-- Front camera -->
   <link name="camera_link">
     <visual>
       <geometry><box size="0.05 0.08 0.05"/></geometry>
@@ -166,9 +154,7 @@
     <origin xyz="${base_length/2 - 0.025} 0 ${base_height/2}" rpy="0 0 0"/>
   </joint>
 
-  <!-- ===================================================
-       GAZEBO – body colour
-       =================================================== -->
+  <!-- Gazebo: body colour -->
   <gazebo reference="base_link">
     <material>Gazebo/Orange</material>
   </gazebo>
@@ -179,11 +165,9 @@
     <material>Gazebo/Blue</material>
   </gazebo>
 
-  <!-- ===================================================
-       GAZEBO PLUGIN – Differential Drive (Harmonic)
+  <!-- Gazebo plugin: differential drive
        Subscribes to Gz topic "cmd_vel"; publishes "odom" and "tf".
-       The ros_gz_bridge in simulation.launch.py bridges these to ROS.
-       =================================================== -->
+       The ros_gz_bridge in simulation.launch.py bridges these to ROS. -->
   <gazebo>
     <plugin filename="gz-sim-diff-drive-system"
             name="gz::sim::systems::DiffDrive">
@@ -192,7 +176,7 @@
       <wheel_separation>${wheel_sep}</wheel_separation>
       <wheel_radius>${wheel_radius}</wheel_radius>
       <odom_publish_frequency>50</odom_publish_frequency>
-      <!-- Gz topic names — bridged to ROS by ros_gz_bridge -->
+      <!-- Gazebo topic names, passed to ROS by ros_gz_bridge -->
       <topic>cmd_vel</topic>
       <odom_topic>odom</odom_topic>
       <tf_topic>tf</tf_topic>
@@ -205,12 +189,10 @@
     </plugin>
   </gazebo>
 
-  <!-- ===================================================
-       GAZEBO PLUGIN – Joint State Publisher (Harmonic)
+  <!-- Gazebo plugin: joint states
        Publishes wheel joint positions/velocities so
        robot_state_publisher can compute wheel link TFs.
-       Bridged to ROS by ros_gz_bridge in simulation.launch.py.
-       =================================================== -->
+       Bridged to ROS by ros_gz_bridge in simulation.launch.py. -->
   <gazebo>
     <plugin filename="gz-sim-joint-state-publisher-system"
             name="gz::sim::systems::JointStatePublisher">
@@ -220,9 +202,7 @@
     </plugin>
   </gazebo>
 
-  <!-- ===================================================
-       GAZEBO SENSOR – 2-D LIDAR  (gpu_lidar type)
-       =================================================== -->
+  <!-- Gazebo sensor: 2D lidar -->
   <gazebo reference="lidar_link">
     <sensor name="lidar" type="gpu_lidar">
       <pose relative_to="lidar_link">0 0 0 0 0 0</pose>
@@ -254,9 +234,7 @@
     </sensor>
   </gazebo>
 
-  <!-- ===================================================
-       GAZEBO SENSOR – Front Camera
-       =================================================== -->
+  <!-- Gazebo sensor: front camera -->
   <gazebo reference="camera_link">
     <sensor name="camera" type="camera">
       <pose relative_to="camera_link">0 0 0 0 0 0</pose>
@@ -285,9 +263,7 @@
     </sensor>
   </gazebo>
 
-  <!-- ===================================================
-       GAZEBO SENSOR – IMU
-       =================================================== -->
+  <!-- Gazebo sensor: IMU -->
   <gazebo reference="base_link">
     <sensor name="imu" type="imu">
       <gz_frame_id>base_link</gz_frame_id>

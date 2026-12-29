@@ -14,7 +14,7 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-# ── Condition A/B/C experiment ─────────────────────────
+# Experiment scripts
 install(PROGRAMS
   scripts/cmd_vel_gate.py
   RENAME cmd_vel_gate
@@ -57,9 +57,8 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-# Not an executable node — a plain module imported by the scripts above.
-# Installed to the same directory so `sys.path.insert(dirname(__file__))`
-# finds it at runtime whether run from source or from the install tree.
+# Shared settings, imported by the scripts above, so it has to be installed
+# next to them.
 install(FILES
   scripts/experiment_common.py
   DESTINATION lib/${PROJECT_NAME}
@@ -70,8 +69,7 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-# Sourced (not executed) by run_experiment_trials.sh and by
-# test_header_match.sh -- same rationale as experiment_common.py above.
+# Used by run_experiment_trials.sh and test_header_match.sh.
 install(FILES
   scripts/header_match.sh
   DESTINATION lib/${PROJECT_NAME}

@@ -1,19 +1,24 @@
 """
-Mode-switching arbitration node.
+Decides who controls the robot: Nav2 (AUTO) or the operator (MANUAL).
 
-Subscriptions:
-  /mode          (std_msgs/String)   — "auto" | "manual"
-  /cmd_vel_auto  (geometry_msgs/TwistStamped) — velocity from Nav2 (remapped from /cmd_vel)
-  /cmd_vel_teleop(geometry_msgs/TwistStamped) — velocity from keyboard teleop
+A ROS 2 node is a program that exchanges messages on named topics. This node
+receives velocity commands from both sources and passes on only those from the
+source in control.
 
-Publisher:
-  /cmd_vel       (geometry_msgs/TwistStamped) — forwarded to robot / Gazebo bridge
+Receives:
+  /mode            std_msgs/String             "auto" or "manual"
+  /cmd_vel_auto    geometry_msgs/TwistStamped  commands from Nav2
+  /cmd_vel_teleop  geometry_msgs/TwistStamped  commands from the operator
 
-The node defaults to MANUAL mode for safety.  Publishing "auto" to /mode
-hands control to Nav2.  If no auto command arrives within AUTO_TIMEOUT seconds
-the robot is stopped and a warning is logged.
+Sends:
+  /cmd_vel         geometry_msgs/TwistStamped  commands to the robot
+  /current_mode    std_msgs/String             the current mode, once a second
 
-Switch modes at runtime:
+The node starts in MANUAL. In AUTO, if no command arrives from Nav2 for
+AUTO_TIMEOUT seconds, it stops the robot and logs a warning. MANUAL has no
+timeout.
+
+To change mode from a terminal:
   ros2 topic pub /mode std_msgs/msg/String "data: 'auto'"
   ros2 topic pub /mode std_msgs/msg/String "data: 'manual'"
 """
@@ -24,7 +29,7 @@ from rclpy.time import Time
 from geometry_msgs.msg import TwistStamped
 from std_msgs.msg import String
 
-AUTO_TIMEOUT = 0.5   # seconds — stop robot if Nav2 goes silent
+AUTO_TIMEOUT = 0.5  # seconds without a Nav2 command before the robot is stopped
 
 
 class ArbMode:
@@ -37,27 +42,27 @@ class ArbitrationNode(Node):
     def __init__(self):
         super().__init__('arbitration_node')
 
-        # ── State ─────────────────────────────────────────────────────────────
+        # State
         self._mode: str = ArbMode.MANUAL
         self._auto_cmd   = TwistStamped()
         self._teleop_cmd = TwistStamped()
-        self._last_auto_time: float = 0.0   # epoch seconds
+        self._last_auto_time: float = 0.0  # seconds
 
-        # ── Subscriptions ─────────────────────────────────────────────────────
+        # Subscriptions
         self.create_subscription(String,       '/mode',           self._mode_cb,   10)
-        # TwistStamped required: Gazebo Harmonic diff-drive bridge expects stamped velocity
+        # TwistStamped is a velocity with a timestamp, the type the Gazebo
+        # bridge expects.
         self.create_subscription(TwistStamped, '/cmd_vel_auto',   self._auto_cb,   10)
         self.create_subscription(TwistStamped, '/cmd_vel_teleop', self._teleop_cb, 10)
 
-        # ── Publisher ─────────────────────────────────────────────────────────
-        # TwistStamped required: ros_gz_bridge maps TwistStamped→gz.msgs.Twist for Gazebo Harmonic
+        # Publisher
         self._cmd_pub    = self.create_publisher(TwistStamped, '/cmd_vel',      10)
         self._status_pub = self.create_publisher(String,       '/current_mode', 10)
 
-        # ── Output timer (20 Hz) ──────────────────────────────────────────────
+        # Send a command to the robot 20 times a second
         self.create_timer(0.05, self._forward_cb)
 
-        # ── Status log timer (1 Hz) ───────────────────────────────────────────
+        # Report the current mode once a second
         self.create_timer(1.0,  self._status_cb)
 
         self.get_logger().info(
@@ -65,7 +70,7 @@ class ArbitrationNode(Node):
             '  Switch: ros2 topic pub /mode std_msgs/msg/String "data: \'auto\'"'
         )
 
-    # ── Callbacks ─────────────────────────────────────────────────────────────
+    # Callbacks
 
     def _stamped_stop(self) -> TwistStamped:
         stop = TwistStamped()
@@ -86,7 +91,7 @@ class ArbitrationNode(Node):
             )
             self._mode = requested
             if requested == ArbMode.MANUAL:
-                # Immediately stop robot when returning to manual
+                # Stop the robot as soon as the operator takes over
                 self._cmd_pub.publish(self._stamped_stop())
 
     def _auto_cb(self, msg: TwistStamped):
@@ -96,7 +101,7 @@ class ArbitrationNode(Node):
     def _teleop_cb(self, msg: TwistStamped):
         self._teleop_cmd = msg
 
-    # ── Main forwarding loop ───────────────────────────────────────────────────
+    # Pass on the command from the source in control
 
     def _forward_cb(self):
         if self._mode == ArbMode.AUTO:

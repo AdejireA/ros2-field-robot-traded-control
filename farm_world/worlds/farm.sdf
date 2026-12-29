@@ -2,7 +2,7 @@
 <sdf version="1.9">
 <world name="farm_world">
 
-  <!-- ── Plugins ─────────────────────────────────────────────────────────── -->
+  <!-- Plugins -->
   <plugin filename="gz-sim-physics-system"
           name="gz::sim::systems::Physics"/>
   <plugin filename="gz-sim-user-commands-system"
@@ -18,14 +18,14 @@
   <plugin filename="gz-sim-imu-system"
           name="gz::sim::systems::Imu"/>
 
-  <!-- ── Physics ─────────────────────────────────────────────────────────── -->
+  <!-- Physics -->
   <physics name="1ms" type="ignored">
     <max_step_size>0.001</max_step_size>
     <real_time_factor>1.0</real_time_factor>
     <real_time_update_rate>1000</real_time_update_rate>
   </physics>
 
-  <!-- ── Scene ───────────────────────────────────────────────────────────── -->
+  <!-- Scene -->
   <scene>
     <ambient>0.4 0.4 0.4 1</ambient>
     <background>0.53 0.81 0.98 1</background>
@@ -33,17 +33,9 @@
     <grid>false</grid>
   </scene>
 
-  <!-- ── GUI: fixed default camera — top-down, north-up ────────────────────
-       Field is 22 m (x, east-west) × 24 m (y, north-south), centred on
-       (0,0). Camera sits directly above the field centre looking straight
-       down (pitch = π/2 about the world Y axis) then yawed π/2 about the
-       world Z axis so the image's "up" is world +Y (north) and the
-       image's "right" is world +X (east) — i.e. north-up on screen,
-       matching a standard map view. Height (z=32) gives margin beyond the
-       24 m long axis so the whole field is visible without clipping.
-       Plugin set below mirrors gz-sim8's own default GUI (MinimalScene +
-       standard companion plugins) so nothing else about the GUI changes
-       except the startup camera pose. ─────────────────────────────────── -->
+  <!-- Window and camera. The field is 22 m wide (x, east-west) and 24 m long
+       (y, north-south), centred on (0, 0). The camera looks straight down from
+       32 m with north at the top. The other panels are Gazebo's defaults. -->
   <gui fullscreen="0">
     <plugin filename="MinimalScene" name="3D View">
       <gz-gui>
@@ -150,7 +142,7 @@
     </plugin>
   </gui>
 
-  <!-- ── Sun ─────────────────────────────────────────────────────────────── -->
+  <!-- Sun -->
   <light type="directional" name="sun">
     <cast_shadows>true</cast_shadows>
     <pose>0 0 100 0 0 0</pose>
@@ -159,7 +151,7 @@
     <direction>-0.5 0.1 -0.9</direction>
   </light>
 
-  <!-- ── Ground: grass 40×40 m — collision + green visual ─────────────────── -->
+  <!-- Ground: grass, 40 x 40 m -->
   <model name="ground_grass">
     <static>true</static>
     <link name="link">
@@ -184,7 +176,7 @@
     </link>
   </model>
 
-  <!-- ── Ground: soil patch 20×22 m — visual only, sits just above grass ──── -->
+  <!-- Ground: soil, 20 x 22 m, for looks only -->
   <model name="ground_soil">
     <static>true</static>
     <pose>0 0 0 0 0 0</pose>
@@ -203,7 +195,7 @@
     </link>
   </model>
 
-  <!-- ── Boundary walls — x=±11, y=±12, 0.5 m tall ────────────────────────── -->
+  <!-- Boundary walls at x = +-11 and y = +-12, 0.5 m high -->
   <model name="wall_north">
     <static>true</static>
     <pose>0 12 0.25 0 0 0</pose>
@@ -245,38 +237,23 @@
     </link>
   </model>
 
-  <!-- ── Cultivation ridges — one low rounded soil ridge under each maize row ──
-       Row centre-lines x = -8, -4, 0, 4, 8 (unchanged). Each ridge is a single
-       horizontal cylinder, axis along the crop-row (Y) direction, PARTLY BURIED
-       so only the upper arc shows as a rounded mound. VISUAL and COLLISION
-       geometry are now IDENTICAL cylinders, so the physical edge coincides with
-       the visible soil edge (the previous 0.30 m collision strip vs 0.60 m
-       visual let the robot nose into the mound before contact).
+  <!-- Ridges: one low mound of soil under each row of maize
+       The rows are at x = -8, -4, 0, 4 and 8. Each ridge is a cylinder lying
+       along the row and partly buried, so that only its top shows. What the
+       robot can hit has the same shape as what is seen.
 
-       Cross-section derivation (circle radius r, centre height z_c, soil at z=0):
-         visible height  h = z_c + r
-         visible width   w = 2*sqrt(r^2 - z_c^2)
-       Solving for h = 0.18 m, w = 0.60 m:
-         r   = ((w/2)^2 + h^2) / (2h) = (0.09 + 0.0324) / 0.36 = 0.34 m
-         z_c = h - r                  = 0.18 - 0.34            = -0.16 m
-       => cylinder radius 0.34 m, length 19.0 m, model z = -0.16 m,
-          roll = pi/2 (1.5708) to lay the cylinder axis along Y.
-          Above-soil profile: 0.60 m wide at ground line, 0.18 m tall at the
-          crown, narrowing with height (0.44 m wide at z=0.10). The buried lower
-          arc (max 0.68 m wide, all at z < 0) is hidden by the ground plane and
-          unreachable by the robot.
+       Size, for a circle of radius r with its centre at height z_c:
+         height above ground  h = z_c + r                 = 0.18 m
+         width at the ground  w = 2*sqrt(r^2 - z_c^2)     = 0.60 m
+         so  r = ((w/2)^2 + h^2) / (2h)                   = 0.34 m
+             z_c = h - r                                  = -0.16 m
 
-       Navigation clearance (Nav2 params unchanged: robot_radius 0.22,
-       inflation_radius 0.35):
-         row spacing                         4.00 m
-         physical ridge width at ground      0.60 m  (half-width 0.30 m)
-         physical clear gap between ridges   4.00 - 0.60         = 3.40 m
-         body-contact-free driving band      4.00 - 2*(0.30+0.22) = 2.96 m
-         zero-inflation-cost band            4.00 - 2*(0.30+0.35) = 2.70 m
-         corridor centre-line (x=-6/-2/2/6) to ridge surface     = 1.70 m each side
-       The above-soil ridge width (0.60 m) equals the crop band that
-       generate_farm_map.py already rasterises, so the occupancy map is left
-       unchanged — the physical ridge does not exceed the mapped 0.60 m band. -->
+       Space for the robot (radius 0.22 m, Nav2 inflation radius 0.35 m):
+         distance between rows                 4.00 m
+         gap between ridges                    4.00 - 0.60          = 3.40 m
+         without touching a ridge              4.00 - 2*(0.30+0.22) = 2.96 m
+         outside Nav2's inflated area          4.00 - 2*(0.30+0.35) = 2.70 m
+         corridor centre to ridge              1.70 m on each side -->
   <model name="crop_ridge_r0"><static>true</static><pose>-8 0 -0.16 1.5708 0 0</pose><link name="link">
     <collision name="c"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry></collision>
     <visual name="v"><geometry><cylinder><radius>0.34</radius><length>19.0</length></cylinder></geometry>
@@ -303,20 +280,12 @@
       <material><ambient>0.33 0.21 0.12 1</ambient><diffuse>0.43 0.28 0.16 1</diffuse><specular>0.02 0.02 0.01 1</specular></material></visual>
   </link></model>
 
-  <!-- ── Field obstruction: not part of this world ────────
-       The Condition B rocks are a separate model
-       (farm_world/models/obstacle_rock), spawned at run time only for
-       Condition B by robot_bringup/launch/experiment.launch.py with
-       spawn_rock:=true. Conditions A and C therefore run with a clear route.
-       The rocks are also left out of the planning map (OBSTACLES in
-       generate_farm_map.py). -->
+  <!-- The Condition B rocks are not part of this file. They are added while the
+       simulation is running by experiment.launch.py with spawn_rock:=true. -->
 
-  <!-- ── 95 maize plants: 5 rows × 19 plants, y = -9 to 9 at 1 m spacing ───────
-       Raised to z = 0.16 so each stalk emerges from the crown of its rounded
-       cultivation ridge (ridge crown top = 0.18 m; ~0.02 m of the plant base is
-       set into the mound so it reads as rooted, not floating). All plants sit
-       exactly on the row centre-line = the ridge's highest point.
-       Alternating maize_01 / maize_02 for visual variation. -->
+  <!-- Maize: 5 rows of 19 plants, 1 m apart, from y = -9 to 9.
+       The plants stand on top of the ridges, set about 0.02 m into the soil.
+       Two plant models alternate for variety. -->
   <!-- Row 0  x=-8 -->
   <include><uri>model://maize_01</uri><name>maize_r0_p0</name><pose>-8 -9 0.16 0 0 0</pose><static>true</static></include>
   <include><uri>model://maize_02</uri><name>maize_r0_p1</name><pose>-8 -8 0.16 0 0 0</pose><static>true</static></include>
@@ -422,7 +391,7 @@
   <include><uri>model://maize_02</uri><name>maize_r4_p17</name><pose>8 8 0.16 0 0 0</pose><static>true</static></include>
   <include><uri>model://maize_01</uri><name>maize_r4_p18</name><pose>8 9 0.16 0 0 0</pose><static>true</static></include>
 
-  <!-- ── TurtleBot3 Waffle ──────────────────────────────────────────────────── -->
+  <!-- TurtleBot3 Waffle -->
   <include>
     <uri>model://turtlebot3_waffle</uri>
     <name>turtlebot3_waffle</name>

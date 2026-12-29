@@ -1,18 +1,19 @@
 """
-Keyboard teleoperation node.
+Drive the robot from the keyboard.
 
-Publishes geometry_msgs/Twist to /cmd_vel_teleop at 10 Hz.
+Sends velocity commands (geometry_msgs/TwistStamped) on /cmd_vel_teleop ten
+times a second. The robot follows them only in MANUAL mode.
 
-Controls (must run in a real terminal — not rqt/IDE output pane):
+Keys (run this in a real terminal, not in an IDE output window):
   w / UP    : forward
   s / DOWN  : backward
-  a / LEFT  : turn left (counter-clockwise)
-  d / RIGHT : turn right (clockwise)
-  q         : forward + left
-  e         : forward + right
-  z         : backward + left
-  c         : backward + right
-  SPACE / x : full stop
+  a / LEFT  : turn left
+  d / RIGHT : turn right
+  q         : forward and left
+  e         : forward and right
+  z         : backward and left
+  c         : backward and right
+  SPACE / x : stop
   k         : quit
 """
 
@@ -26,11 +27,11 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import TwistStamped
 
-# ── Velocity limits ─────────────────────────────────────────────────────────
+# Speed limits
 MAX_LIN = 0.50   # m/s
 MAX_ANG = 0.80   # rad/s
 
-# ── Key → (linear_x, angular_z) mapping ─────────────────────────────────────
+# Key to (forward speed, turning speed)
 KEY_MAP = {
     'w':        ( MAX_LIN,  0.0),
     's':        (-MAX_LIN,  0.0),
@@ -42,7 +43,7 @@ KEY_MAP = {
     'c':        (-MAX_LIN, -MAX_ANG),
     ' ':        ( 0.0,      0.0),
     'x':        ( 0.0,      0.0),
-    # arrow keys arrive as 3-byte escape sequences → handled below
+    # Arrow keys arrive as three characters
     '\x1b[A':   ( MAX_LIN,  0.0),   # UP
     '\x1b[B':   (-MAX_LIN,  0.0),   # DOWN
     '\x1b[C':   ( 0.0,     -MAX_ANG),  # RIGHT
@@ -65,7 +66,7 @@ BANNER = """
   Publishing → /cmd_vel_teleop
 """
 
-# Time without a keypress before the robot is commanded to stop (seconds)
+# Seconds without a key press before the robot is told to stop
 KEY_TIMEOUT = 0.40
 
 
@@ -74,7 +75,8 @@ class KeyboardTeleop(Node):
     def __init__(self):
         super().__init__('keyboard_teleop')
 
-        # TwistStamped required: arbitration_node and Gazebo Harmonic bridge expect stamped velocity
+        # TwistStamped is a velocity with a timestamp, the type the arbitration
+        # node expects.
         self._pub = self.create_publisher(TwistStamped, '/cmd_vel_teleop', 10)
         self._timer = self.create_timer(0.10, self._publish_cb)   # 10 Hz
 
@@ -87,7 +89,7 @@ class KeyboardTeleop(Node):
         self._kbd_thread = threading.Thread(target=self._read_keys, daemon=True)
         self._kbd_thread.start()
 
-    # ── Timer callback: publish current velocities ───────────────────────────
+    # Send the current speed
     def _publish_cb(self):
         now = self.get_clock().now().nanoseconds * 1e-9
         with self._lock:
@@ -104,21 +106,21 @@ class KeyboardTeleop(Node):
         msg.twist.angular.z = ang
         self._pub.publish(msg)
 
-    # ── Key-reading thread ────────────────────────────────────────────────────
+    # Read the keys, on a separate thread
     def _read_keys(self):
         fd = sys.stdin.fileno()
         old_settings = termios.tcgetattr(fd)
         try:
             tty.setraw(fd)
             while self._running:
-                # Non-blocking check with 0.1 s timeout
+                # Wait up to 0.1 s for a key
                 rlist, _, _ = select.select([sys.stdin], [], [], 0.1)
                 if not rlist:
                     continue
 
                 ch = sys.stdin.read(1)
 
-                # Arrow keys: ESC [ A/B/C/D
+                # Arrow keys: ESC, [ and then A, B, C or D
                 if ch == '\x1b':
                     more, _, _ = select.select([sys.stdin], [], [], 0.05)
                     if more:
@@ -155,7 +157,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        # Send a stop command before exiting
+        # Stop the robot before exiting
         stop = TwistStamped()
         stop.header.stamp = node.get_clock().now().to_msg()
         stop.header.frame_id = 'base_link'

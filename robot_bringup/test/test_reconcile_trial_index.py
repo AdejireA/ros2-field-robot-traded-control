@@ -1,32 +1,19 @@
 #!/usr/bin/env python3
 """
-test_reconcile_trial_index.py — synthetic smoke test for
-reconcile_trial_index.py.
+Tests for reconcile_trial_index.py. Uses small made-up recordings in the same
+format as experiment_recorder.py; no ROS needed.
 
-Hand-builds event-trace CSVs in the same flat schema experiment_recorder.py
-writes (sample_id, sim_t, wall_t, topic, field, value, header_stamp, frame_id,
-child_frame_id) — exactly the offline-testing methodology already used for
-analyse_experiment.py (no ROS runtime involved). NOT a pilot or trial run.
+Cases:
+  A. The run finished and the analysis passed: PASS.
+  B. The run finished but the timeout warning is missing: FAIL, with the reason
+     kept and runtime_status still SUCCESS.
+  C. The recording is missing or unreadable: UNKNOWN, with a different reason
+     for each. A later PASS clears the reason.
+  D. The run failed: its reason is kept and the analysis is not run.
+  E. An index with the old columns is left unchanged.
+  F. With several attempts at one trial, only the right row is updated.
 
-Covers six cases:
-  A. runtime SUCCESS + scientific SUCCESS -> final scientific_status PASS.
-  B. runtime SUCCESS + scientific FAIL(timeout_not_observed) ->
-     runtime_status stays SUCCESS, scientific_status becomes FAIL, the
-     failure reason is preserved.
-  C. runtime SUCCESS + analysis cannot complete (event trace missing, or
-     the analyser itself raises on a malformed trace) -> scientific_status
-     UNKNOWN, analysis_complete false, both sub-cases distinguishable via
-     failure_reason ('event_trace_missing' vs 'analysis_failed'); a PASS
-     verdict that arrives on a later pass clears that provisional reason.
-  D. runtime FAIL(navigation_failed) -> the runtime failure_reason is
-     preserved untouched, and the offline analyser is never invoked
-     (scientific_status=NOT_APPLICABLE).
-  E. an old-schema index is rejected/versioned safely -- never mutated.
-  F. the correct row is reconciled when multiple attempts of the same
-     trial exist -- no cross-contamination between attempt_num rows.
-
-Run directly:  python3 test_reconcile_trial_index.py
-Exit code 0 iff every case passes.
+Run:  python3 test_reconcile_trial_index.py   (exit 0 if all pass)
 """
 import csv
 import os
@@ -68,10 +55,9 @@ def ev(sid, t, topic, field, value):
 
 
 def build_deadman_trace_timeout_not_observed(path):
-    """Condition C: causal chain fails ONLY on 'timeout_evidence_observed'
-    (no /rosout warning row present) -- every other criterion engineered
-    to pass, so the resulting causal_failure_reason is unambiguously just
-    'timeout_not_observed'."""
+    """Condition C recording that passes every check except one: the timeout
+    warning is missing.
+    """
     rows = []
     rows += [
         ev(1, 0.0, '/experiment/event', 'value', 'trial_start condition=deadman'),
@@ -86,7 +72,7 @@ def build_deadman_trace_timeout_not_observed(path):
            'pre_gate_state last_auto_cmd_age_s=0.05 last_auto_nonzero=True'),
         ev(8, 5.05, '/experiment/event', 'value',
            'gate_close_confirmed last_auto_cmd_sim_t=4.98 mode=auto'),
-        # deliberately NO /rosout arbitration_node "No /cmd_vel_auto received" row
+        # The timeout warning from arbitration_node is left out on purpose.
         ev(9, 5.5, '/cmd_vel', 'linear_x', '0.00'),
         ev(9, 5.5, '/cmd_vel', 'angular_z', '0.00'),
         ev(10, 5.6, '/odom', 'lin_x', '0.00'), ev(10, 5.6, '/odom', 'ang_z', '0.00'),
@@ -99,9 +85,7 @@ def build_deadman_trace_timeout_not_observed(path):
 
 
 def build_reference_trace_pass(path):
-    # A passing Condition A trace now also needs C4 completion + RTH (final
-    # `home` waypoint + `home_reached` within tolerance) -- analyse_condition_a
-    # requires all of these.
+    # Condition A also needs Corridor 4 and the return home to pass.
     rows = [
         ev(1, 0.0, '/experiment/event', 'value', 'trial_start condition=reference'),
         ev(2, 0.0, '/experiment/event', 'value', 'waypoint_start label=corridor1_join'),
@@ -120,11 +104,8 @@ def build_reference_trace_pass(path):
 
 
 def build_deadman_trace_pass(path):
-    """Condition C: every one of the 10 causal-chain criteria engineered to
-    pass, unlike build_deadman_trace_timeout_not_observed() above -- used
-    for case A (a genuine scientific PASS) and case F (proving a second
-    attempt's own trace, not the first attempt's, is what a given row
-    reconciles against)."""
+    """Condition C recording that passes all ten checks. Used in cases A and F.
+    """
     rows = [
         ev(1, 0.0, '/experiment/event', 'value', 'trial_start condition=deadman'),
         ev(2, 0.0, '/mode', 'data', 'auto'),
@@ -153,9 +134,9 @@ def build_deadman_trace_pass(path):
 
 
 def build_malformed_trace(path):
-    """A trace analyse_experiment.load_events() cannot parse (non-numeric
-    sim_t) -- used for case C's 'the analyser itself raises' sub-case, as
-    opposed to 'the trace file does not exist yet'."""
+    """A recording that cannot be read, because a time is not a number. Used in
+    case C.
+    """
     with open(path, 'w', newline='') as f:
         f.write('sample_id,sim_t,wall_t,topic,field,value,header_stamp,frame_id,child_frame_id\n')
         f.write('1,NOT_A_NUMBER,0.0,/experiment/event,value,trial_start condition=reference,,,\n')
@@ -194,7 +175,7 @@ def main():
         rows[2]['raw_reason'] = 'waypoint_corridor3_north_finish_ABORTED'
         rti.write_index_atomic(index_path, rows, header=header)
 
-        # ── Case B: runtime SUCCESS + scientific FAIL ───────────────────
+        # Case B: finished, analysis failed
         summary = rti.reconcile_index(index_path)
         print(f'  reconcile summary (pass 1): {summary}')
         _, reconciled = rti.read_index(index_path)
@@ -210,14 +191,14 @@ def main():
         check('deadman row: analysis_complete == true',
               d['analysis_complete'] == 'true')
 
-        # ── Case A: runtime SUCCESS + scientific SUCCESS ────────────────
+        # Case A: finished, analysis passed
         r = by_id['reference_01_att1']
         check('reference row: runtime SUCCESS + scientific PASS',
               r['runtime_status'] == 'SUCCESS' and r['scientific_status'] == 'PASS')
         check('reference row: failure_reason left blank on a PASS',
               r['failure_reason'] == '')
 
-        # ── Case D: runtime FAIL remains runtime FAIL ───────────────────
+        # Case D: the run failed
         i = by_id['intervention_01_att1']
         check('intervention row: runtime_status remains FAILED (untouched)',
               i['runtime_status'] == 'FAILED')
@@ -227,11 +208,11 @@ def main():
               '(offline analyser never invoked for a non-SUCCESS runtime row)',
               i['scientific_status'] == 'NOT_APPLICABLE')
 
-        # ── Case C: runtime SUCCESS + analysis cannot complete ──────────
+        # Case C: the analysis could not be done
         missing_csv = os.path.join(events_dir, 'still_being_written.csv')  # never created
         malformed_csv = os.path.join(events_dir, 'malformed.csv')
         build_malformed_trace(malformed_csv)
-        pending_csv = os.path.join(events_dir, 'reference_04_att1.csv')  # created AFTER pass 1
+        pending_csv = os.path.join(events_dir, 'reference_04_att1.csv')  # created after the first pass
 
         _, rows_c = rti.read_index(index_path)
         rows_c.append(index_row('reference_03_att1', 'reference', 'SUCCESS', missing_csv))
@@ -263,9 +244,8 @@ def main():
               "(distinct from 'event_trace_missing' -- the trace DOES exist)",
               malformed['failure_reason'] == 'analysis_failed')
 
-        # The provisional note must not survive, or be appended to, once a
-        # genuine verdict arrives: create the trace the row was pointing at
-        # all along, then reconcile again.
+        # Create the missing recording and run again. The earlier reason must
+        # be gone.
         build_reference_trace_pass(pending_csv)
         rti.reconcile_index(index_path)
         _, reconciled_c2 = rti.read_index(index_path)
@@ -278,24 +258,19 @@ def main():
         check('previously-UNKNOWN row: analysis_complete flips to true',
               pending['analysis_complete'] == 'true')
 
-        # The missing-trace and malformed-trace rows are permanently
-        # retryable by design (their trace never becomes readable in this
-        # test), so every future reconcile_index() call would keep counting
-        # them as "changed". Drop them now that their own case is proven,
-        # so the row-count/changed-count arithmetic below stays exact.
+        # Two rows in case C can never be analysed and would be counted as
+        # changed every time. Remove them so that the counts below are exact.
         _, rows_after_c = rti.read_index(index_path)
         rows_after_c = [r for r in rows_after_c
                         if r['attempt_id'] not in ('reference_03_att1', 'intervention_02_att1')]
         rti.write_index_atomic(index_path, rows_after_c, header=header)
 
-        # ── Case F: correct row reconciled among multiple attempts ──────
+        # Case F: several attempts at one trial
         deadman_pass_csv = os.path.join(events_dir, 'deadman_01_att2.csv')
         build_deadman_trace_pass(deadman_pass_csv)
         _, rows_f = rti.read_index(index_path)
         rows_f.append(index_row('deadman_01_att2', 'deadman', 'SUCCESS', deadman_pass_csv))
-        # trial_num deliberately matches deadman_01_att1's (same trial, second
-        # attempt) -- only attempt_num differs, exactly the case item 7 warns
-        # reconciliation must not conflate via ambiguous "last row" logic.
+        # Second attempt at deadman_01. Only attempt_num is different.
         rows_f[-1]['trial_num'] = '1'
         rows_f[-1]['attempt_num'] = '2'
         rti.write_index_atomic(index_path, rows_f, header=header)
@@ -309,9 +284,7 @@ def main():
               by_id_f['deadman_01_att2']['scientific_status'] == 'PASS' and
               by_id_f['deadman_01_att2']['failure_reason'] == '')
 
-        # ── Compatible new-schema appends work (general regression, not a
-        #    lettered case by itself, but the same append-then-reconcile
-        #    path case F above also depends on) ─────────────────────────
+        # Adding rows to an index with the right columns
         _, rows_now = rti.read_index(index_path)
         new_row = index_row('reference_02_att1', 'reference', 'SUCCESS', reference_csv)
         rows_now.append(new_row)
@@ -328,13 +301,12 @@ def main():
         check('row count grew by exactly one (append, not overwrite)',
               len(reconciled2) == len(reconciled_f) + 1)
 
-        # ── Case E: old-schema index rejected / versioned safely ────────
+        # Case E: index with the old columns
         old_header = ['attempt_id', 'condition', 'trial_num', 'attempt_num', 'status',
                       'exit_code', 'failure_reason', 'raw_reason', 'event_csv',
                       'log_file', 'started_at']
-        # Separate directory from index_path -- versioned_sibling_path() must
-        # not collide with (and mistake for its own suggestion) the unrelated
-        # trials_index_v2.csv this test already built above.
+        # Use a separate folder so that the suggested file name does not clash
+        # with the index made above.
         old_schema_dir = os.path.join(tmp, 'old_schema_dir')
         os.makedirs(old_schema_dir, exist_ok=True)
         old_path = os.path.join(old_schema_dir, 'trials_index.csv')

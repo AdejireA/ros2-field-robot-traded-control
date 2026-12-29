@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
 """
-test_run_experiment_teardown.py -- tests for the shutdown order.
+Tests for the shutdown order in run_experiment.py (_shutdown_teardown()).
 
-Exercises run_experiment._shutdown_teardown() with fakes and proves the
-teardown ownership / order contract:
+Uses stand-ins for the ROS objects and checks that:
+  1. the monitor is stopped, its thread is waited for, the three nodes are
+     destroyed and ROS is shut down, in that order;
+  2. the Nav2 client is destroyed too;
+  3. if the monitor's thread does not finish in time, the monitor is not
+     destroyed but everything else still is;
+  4. an error in one step does not stop the later ones;
+  5. nothing fails if ROS has already been shut down.
 
-  1. mon_exec.shutdown()  ->  mon_thread.join()  ->  destroy every owned
-     node (nav, monitor, mode_pub)  ->  rclpy.shutdown()  -- in that order,
-     with rclpy.shutdown() strictly AFTER all owned-node destruction.
-  2. BasicNavigator (nav) IS destroyed (previously it never was).
-  3. If the monitor spin thread does not join inside the bounded timeout:
-     mon.destroy_node() is NOT called concurrently, teardown still finishes
-     deterministically (no hang), nav / mode_pub / rclpy.shutdown still run.
-  4. A failure in one destroy_node() does not abort the remaining steps
-     (rclpy.shutdown() still runs) -- "cleanup already partly done" path.
-  5. rclpy not OK  ->  rclpy.shutdown() is skipped, no exception escapes.
-
-No ROS runtime, no Gazebo.  Run:  python3 test_run_experiment_teardown.py
+No ROS or Gazebo needs to be running.
+Run:  python3 test_run_experiment_teardown.py   (exit 0 if all pass)
 """
 import os
 import sys

@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
 """
-test_teleop_sequence_fail_closed.py — tests that the bypass stops,
-and does not carry on, when a phase runs out of time.
+Tests that the scripted drive stops when a phase runs out of time.
 
-Constructs a real TeleopSequence node (rclpy context, no spin, no Gazebo),
-drives a single `_tick()` with hand-set pose/phase state, and asserts:
+Creates the real node, sets the robot's position by hand and runs one step:
+  1. target reached: the next phase starts;
+  2. out of time: the sequence ends, 'done failure ...' is published and the
+     last command is zero;
+  3. the first phase (STABILISE) behaves the same way.
+Also checks that the first turn is made on the spot.
 
-  1. geometric condition satisfied  -> phase ADVANCES to the next phase
-  2. phase timeout, condition NOT satisfied -> sequence FAILS CLOSED:
-     phase becomes None (ended), /teleop_sequence/done publishes
-     'done failure phase=<P> reason=fallback_timeout ...', and the last
-     /cmd_vel_teleop command is zero. It does NOT advance to the next phase.
-  3. STABILISE also fails closed on timeout (no silent continue).
-
-Run directly:  python3 test_teleop_sequence_fail_closed.py
-Exit code 0 iff every case passes.
+Needs ROS 2 installed, but not Gazebo.
+Run:  python3 test_teleop_sequence_fail_closed.py   (exit 0 if all pass)
 """
 import math
 import os
@@ -63,7 +59,7 @@ def test_geometric_advances():
     rclpy.init()
     try:
         node, _done, _cmd = _mk_node()
-        # ADVANCE_BYPASS, east bypass: pos_x >= bypass_offset_x -> reached
+        # ADVANCE_BYPASS: target reached
         node._pos_x, node._pos_y, node._yaw = -5.05, -1.0, 1.0
         _enter(node, 'ADVANCE_BYPASS', timed_out=False)
         node._tick()
@@ -77,7 +73,7 @@ def test_timeout_fails_closed_not_advance():
     rclpy.init()
     try:
         node, done, cmd = _mk_node()
-        # ADVANCE_BYPASS, target NOT reached (still at corridor x), timed out
+        # ADVANCE_BYPASS: target not reached and out of time
         node._pos_x, node._pos_y, node._yaw = -6.0, -1.0, 1.0
         _enter(node, 'ADVANCE_BYPASS', timed_out=True)
         node._tick()
@@ -85,7 +81,7 @@ def test_timeout_fails_closed_not_advance():
         assert done.data, 'no /teleop_sequence/done published'
         assert done.data[-1] == ('done failure phase=ADVANCE_BYPASS '
                                  'reason=fallback_timeout intervention_id=B1'), done.data[-1]
-        assert cmd.data[-1] == (0.0, 0.0), cmd.data[-1]        # stopped on failure
+        assert cmd.data[-1] == (0.0, 0.0), cmd.data[-1]  # stopped
         print('  ok: timeout -> done failure phase=ADVANCE_BYPASS, phase ended (no advance), zero cmd')
     finally:
         rclpy.shutdown()
@@ -95,7 +91,7 @@ def test_stabilise_timeout_fails_closed():
     rclpy.init()
     try:
         node, done, _cmd = _mk_node()
-        node._lin, node._ang = 5.0, 5.0            # never "stopped"
+        node._lin, node._ang = 5.0, 5.0  # still moving
         node._pos_x, node._pos_y, node._yaw = -6.0, -1.3, math.pi / 2.0
         _enter(node, 'STABILISE', timed_out=True)
         node._tick()
@@ -111,7 +107,7 @@ def test_realign_north_timeout_fails_closed():
     rclpy.init()
     try:
         node, done, _cmd = _mk_node()
-        node._pos_x, node._pos_y, node._yaw = -6.0, 1.0, 0.2   # far from start_yaw
+        node._pos_x, node._pos_y, node._yaw = -6.0, 1.0, 0.2  # far from the starting heading
         _enter(node, 'REALIGN_NORTH', timed_out=True)
         node._tick()
         assert node._phase is None, node._phase
@@ -123,17 +119,16 @@ def test_realign_north_timeout_fails_closed():
 
 
 def test_turn_to_bypass_rotates_in_place():
-    # : TURN_TO_BYPASS must command linear_x == 0.0 while rotating, with
-    # angular still toward the bypass side (east -> negative omega), and must
-    # NOT yet advance while the yaw target is unmet.
+    # TURN_TO_BYPASS: turn towards the east (negative) without moving forward,
+    # and stay in this phase until the angle is reached.
     rclpy.init()
     try:
         node, _done, cmd = _mk_node()
         node._pos_x, node._pos_y = -6.06, -1.30
-        node._yaw = math.pi / 2.0 - 0.2                # only 0.2 rad turned so far
+        node._yaw = math.pi / 2.0 - 0.2  # turned only 0.2 rad so far
         _enter(node, 'TURN_TO_BYPASS', timed_out=False)
         node._tick()
-        assert node._phase == 'TURN_TO_BYPASS', node._phase   # not advanced
+        assert node._phase == 'TURN_TO_BYPASS', node._phase  # still in the same phase
         lin, ang = cmd.data[-1]
         assert lin == 0.0, f'linear_x must be 0.0 (rotate in place), got {lin}'
         assert ang < 0.0, f'east bypass -> clockwise -> negative omega, got {ang}'
@@ -148,7 +143,7 @@ def test_turn_to_bypass_geometric_advances():
     try:
         node, _done, _cmd = _mk_node()
         node._pos_x, node._pos_y = -6.06, -1.30
-        node._yaw = math.pi / 2.0 - 1.05              # delta 1.05 >= TURN_ANGLE(1.0)
+        node._yaw = math.pi / 2.0 - 1.05  # turned 1.05 rad, more than TURN_ANGLE (1.0)
         _enter(node, 'TURN_TO_BYPASS', timed_out=False)
         node._tick()
         assert node._phase == 'ADVANCE_BYPASS', node._phase
@@ -162,10 +157,10 @@ def test_turn_to_bypass_timeout_fails_closed():
     try:
         node, done, cmd = _mk_node()
         node._pos_x, node._pos_y = -6.06, -1.30
-        node._yaw = math.pi / 2.0 - 0.3               # target NOT reached
+        node._yaw = math.pi / 2.0 - 0.3  # target not reached
         _enter(node, 'TURN_TO_BYPASS', timed_out=True)
         node._tick()
-        assert node._phase is None, node._phase       # ended, not advanced
+        assert node._phase is None, node._phase  # sequence ended
         assert done.data[-1] == ('done failure phase=TURN_TO_BYPASS '
                                  'reason=fallback_timeout intervention_id=B1'), done.data[-1]
         assert cmd.data[-1] == (0.0, 0.0), cmd.data[-1]

@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 
-# Lightweight formal-trial runner.
+# Runs a batch of trials with fewer checks than run_experiment_trials.sh.
+# Everything is restarted for each trial.
 #
 # Usage:
 #   ./robot_bringup/scripts/run_formal_manual_batch.sh A 4 20
-#
-# This intentionally launches a completely fresh experiment stack
-# for EVERY trial.
 
 set -u
 
-# Repository root, found from this script's own location, so the clone can have
-# any folder name (readlink follows the links of a --symlink-install build).
+# Repository folder, found from this script's own location, so it can have any
+# name.
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
 if [ ! -f "$REPO/robot_bringup/scripts/run_experiment.py" ]; then
     echo "ERROR: run this script from the cloned repository (robot_bringup/scripts/)." >&2
@@ -60,9 +58,7 @@ source /opt/ros/jazzy/setup.bash
 source "$WS/install/setup.bash"
 set -u
 
-# ------------------------------------------------------------
-# HARD CLEAN
-# ------------------------------------------------------------
+# Stop everything from the last trial
 
 hard_clean() {
     echo
@@ -70,8 +66,8 @@ hard_clean() {
     echo " HARD CLEAN"
     echo "============================================================"
 
-    # IMPORTANT:
-    # Do NOT use pkill patterns that can match this batch script itself.
+    # Do not use a pattern that also matches this script, or it will stop
+    # itself.
 
     pkill -9 -f "gz sim" 2>/dev/null || true
     pkill -9 -f "gz-sim" 2>/dev/null || true
@@ -101,11 +97,8 @@ hard_clean() {
     pkill -9 -f "teleop_sequence" 2>/dev/null || true
     pkill -9 -f "keyboard_teleop" 2>/dev/null || true
 
-    # Deliberately NOT:
-    #   pkill -f "run_experiment"
-    #
-    # because this script is named run_formal_manual_batch.sh and we
-    # don't want another self-kill situation.
+    # "run_experiment" is not used on its own as a pattern, because it is too
+    # broad and could match other scripts.
 
     sleep 5
 
@@ -118,9 +111,7 @@ hard_clean() {
     echo "[batch] cleanup complete"
 }
 
-# ------------------------------------------------------------
-# CHECK FOR OBVIOUS SURVIVORS
-# ------------------------------------------------------------
+# Check that nothing is left running
 
 check_clean() {
 
@@ -130,8 +121,8 @@ check_clean() {
         2>/dev/null || true
     )"
 
-    # pgrep may see the shell command containing the search pattern.
-    # Remove our own batch script from the report.
+    # The search can find this script's own command line, so remove it from the
+    # list.
     SURVIVORS="$(echo "$SURVIVORS" | grep -v "run_formal_manual_batch.sh" || true)"
 
     if [[ -n "$SURVIVORS" ]]; then
@@ -144,9 +135,7 @@ check_clean() {
     return 0
 }
 
-# ------------------------------------------------------------
-# WAIT FOR RECORDER / STACK
-# ------------------------------------------------------------
+# Wait for the recorder and the other nodes
 
 
 wait_for_nav2_active() {
@@ -178,7 +167,7 @@ wait_for_stack() {
 
     echo "[batch] waiting for experiment stack..."
 
-    # Give launch time to create Gazebo, Nav2 and recorder.
+    # Give Gazebo, Nav2 and the recorder time to start.
     for _ in $(seq 1 60); do
 
         if ros2 node list 2>/dev/null | grep -q "/experiment_recorder"; then
@@ -193,9 +182,7 @@ wait_for_stack() {
     return 1
 }
 
-# ------------------------------------------------------------
-# INITIAL CLEAN
-# ------------------------------------------------------------
+# First clean-up
 
 cd "$REPO" || exit 1
 
@@ -206,9 +193,7 @@ if ! check_clean; then
     exit 1
 fi
 
-# ------------------------------------------------------------
-# TRIAL LOOP
-# ------------------------------------------------------------
+# Trials
 
 for N in $(seq "$START" "$END"); do
 
@@ -229,7 +214,7 @@ for N in $(seq "$START" "$END"); do
     echo "################################################################"
     echo
 
-    # Never silently overwrite an existing formal dataset.
+    # Never overwrite an existing recording.
     if [[ -e "$EVENT_CSV" || -e "$RUN_LOG" ]]; then
         echo "ERROR: output already exists for $TRIAL_ID."
         echo "Refusing to overwrite a formal trial."
@@ -239,9 +224,7 @@ for N in $(seq "$START" "$END"); do
         exit 1
     fi
 
-    # --------------------------------------------------------
-    # Fresh experiment stack
-    # --------------------------------------------------------
+    # Start everything again
 
     echo "[batch] launching fresh stack for $TRIAL_ID"
 
@@ -265,12 +248,12 @@ for N in $(seq "$START" "$END"); do
         exit 1
     fi
 
-    # Extra settling time.
+    # Extra time to settle.
     echo "[batch] allowing ROS/Nav2 discovery to settle..."
     sleep 5
 
-    # Recorder presence does NOT prove Nav2 lifecycle bringup completed.
-    # Do not start run_experiment.py until bt_navigator is actually active.
+    # The recorder can be running before Nav2 is ready, so wait for
+    # bt_navigator, the Nav2 node that accepts goals.
     if ! wait_for_nav2_active; then
         echo
         echo "NAV2 START FAILURE: $TRIAL_ID"
@@ -281,9 +264,7 @@ for N in $(seq "$START" "$END"); do
         exit 1
     fi
 
-    # --------------------------------------------------------
-    # Run exactly ONE experiment
-    # --------------------------------------------------------
+    # Run one trial
 
     echo
     echo "[batch] starting $TRIAL_ID"
@@ -303,9 +284,7 @@ for N in $(seq "$START" "$END"); do
     echo
     echo "[batch] run_experiment exit code = $RUN_RC"
 
-    # --------------------------------------------------------
-    # Determine result from the actual RESULT line
-    # --------------------------------------------------------
+    # Read the result from the RESULT line
 
     RESULT_LINE="$(grep '\[run_experiment\] RESULT' "$RUN_LOG" | tail -n 1 || true)"
 
@@ -336,9 +315,7 @@ for N in $(seq "$START" "$END"); do
     echo " SUCCESS: $TRIAL_ID"
     echo "============================================================"
 
-    # --------------------------------------------------------
-    # Kill this entire stack before next trial
-    # --------------------------------------------------------
+    # Stop everything before the next trial
 
     hard_clean
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Tests for the Condition B takeover and hand-back metrics in
-analyse_experiment.py. Uses hand-built event rows; no ROS needed.
+Tests for the takeover and hand-back timing in analyse_experiment.py. Uses a
+small made-up recording; no ROS needed.
 
-Run:  python3 test_handback_metrics.py   (exit 0 iff all pass)
+Run:  python3 test_handback_metrics.py   (exit 0 if all pass)
 """
 import os
 import sys
@@ -62,8 +62,8 @@ def _window(iv_id, base, leak=False, goal=True):
     a = base + 10.0
     r.append(ev(a - 0.01, 'teleop_done result=done'))
     r += msg(a, '/mode', data='auto')
-    r += msg(a, '/cmd_vel', linear_x=0.0, angular_z=0.35)       # leftover manual command
-    r += msg(a + 0.02, '/odom', lin_x=0.0, ang_z=0.35)          # leftover manual motion
+    r += msg(a, '/cmd_vel', linear_x=0.0, angular_z=0.35)  # last manual command
+    r += msg(a + 0.02, '/odom', lin_x=0.0, ang_z=0.35)  # still turning
     for k in range(5):
         r += msg(a + 0.06 + 0.02 * k, '/odom', lin_x=0.0, ang_z=0.0)
     if goal:

@@ -1,41 +1,41 @@
 """
-Full system launch — bring up the complete agricultural field scouting robot.
+Start the whole system for normal use.
 
 Starts:
-  1. Gazebo Harmonic farm world
-  2. robot_state_publisher + ROS↔Gz bridge
-  3. Nav2 stack (SLAM or saved-map + static-transform mode)
-  4. Mode-arbitration node  (routes /cmd_vel_auto or /cmd_vel_teleop → /cmd_vel)
-  5. Keyboard teleoperation node
+  1. the Gazebo farm world and the robot
+  2. the bridge that passes messages between Gazebo and ROS 2
+  3. Nav2, with a saved map or with SLAM (building a map while driving)
+  4. the arbitration node, which passes either the autonomous or the manual
+     commands to the robot
+
+Keyboard control needs a real terminal, so start it separately:
+  ros2 run teleop_node keyboard_teleop
 
 Arguments:
   use_sim_time  (default true)
-  use_slam      (default false)   — true=SLAM, false=saved map + static map->odom transform
-  map_file      (default ~/ros2_ws/src/nav2_config/maps/farm_map.yaml) — path to map YAML used with the static-transform localisation
-  nav2          (default true)    — false=skip the full Nav2 stack (mapping-only
-                                     runs, e.g. slam_coverage_drive.py, which never
-                                     touches Nav2/AMCL — only slam_toolbox comes up)
+  use_slam      (default false)   true = SLAM, false = saved map
+  map_file      (default ~/ros2_ws/src/nav2_config/maps/farm_map.yaml)
+  nav2          (default true)    false = skip Nav2, for mapping only
 
-Quick-start:
-  # Terminal 1 — bring everything up (SLAM mode for first run)
+Examples:
+  # Terminal 1: start everything, with SLAM for the first run
   source ~/ros2_ws/install/setup.bash
   ros2 launch robot_bringup full_system.launch.py use_slam:=true
 
-  # Terminal 1, mapping-only variant — skip the unused Nav2 stack while driving
-  # slam_coverage_drive.py (saves significant CPU/RAM; nothing else changes)
+  # Or, for mapping only (slam_coverage_drive.py), leave Nav2 out
   ros2 launch robot_bringup full_system.launch.py use_slam:=true nav2:=false
 
-  # Terminal 2 — switch to autonomous navigation
+  # Terminal 2: switch to autonomous control
   ros2 topic pub /mode std_msgs/msg/String "data: 'auto'"
 
-  # Terminal 3 — send a Nav2 goal via RViz or CLI
+  # Terminal 3: send Nav2 a goal
   ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \\
     "{'pose': {'header': {'frame_id': 'map'}, 'pose': {'position': {'x': 4.0, 'y': 2.0}, 'orientation': {'w': 1.0}}}}"
 
-  # Switch back to manual
+  # Switch back to manual control
   ros2 topic pub /mode std_msgs/msg/String "data: 'manual'"
 
-Prerequisites (install once):
+Install once:
   sudo apt install ros-jazzy-nav2-bringup ros-jazzy-slam-toolbox \\
                    ros-jazzy-joint-state-publisher
 """
@@ -63,7 +63,7 @@ def generate_launch_description():
 
     bringup_share = FindPackageShare('robot_bringup')
 
-    # ── 1. Simulation (Gazebo + robot + bridge) ───────────────────────────────
+    # 1. Simulation (Gazebo + robot + bridge)
     simulation = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([bringup_share, 'launch', 'simulation.launch.py'])
@@ -71,8 +71,8 @@ def generate_launch_description():
         launch_arguments={'use_sim_time': use_sim_time}.items(),
     )
 
-    # ── 2. Navigation stack (delayed to let Gazebo start publishing /scan /odom
-    #      and to let the /tf stream stabilize before Nav2/SLAM TF listeners attach)
+    # 2. Navigation. Started after a delay so that Gazebo is already sending
+    #    laser scans, odometry and coordinate frames.
     navigation = TimerAction(
         period=10.0,
         actions=[
@@ -92,7 +92,7 @@ def generate_launch_description():
         ],
     )
 
-    # ── 3. Mode-arbitration node ──────────────────────────────────────────────
+    # 3. Mode-arbitration node
     arbitration = Node(
         package='mode_arbitration',
         executable='arbitration_node',

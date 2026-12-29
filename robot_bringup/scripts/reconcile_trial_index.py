@@ -1,81 +1,41 @@
 #!/usr/bin/env python3
 """
-reconcile_trial_index.py — runtime/scientific bookkeeping reconciliation for
-trials_index_v2.csv (FINAL DATA-INDEX RECONCILIATION pass).
+Add the analysis result of each trial to trials_index_v2.csv.
 
-Motivation
-----------
-run_experiment_trials.sh records a trial's RUNTIME outcome the moment the trial
-process exits (runtime_status=SUCCESS means "run_experiment.py exited 0" — i.e.
-every live, in-trial check it enforces passed). That is NOT the same claim as
-"this trial is scientifically valid" — analyse_experiment.py's OFFLINE
-causal-chain / collision-aware checks (auto_retention_proven(),
-analyse_collision(), the 10-point Condition C chain, Condition B's
-collision-aware success gate) can still find, after the fact, that a
-runtime-SUCCESS trial should not count as a scientific pass (e.g.
-timeout_not_observed, safety_zero_not_observed, invalid_event_order,
-auto_retention_not_proven, robot_rock_collision, collision_sensor_unavailable).
+A trial gets two results, kept in separate columns:
 
-Both verdicts are kept, permanently, as two separate columns
-(runtime_status, scientific_status) — this script never overwrites
-runtime_status. It only ever fills in scientific_status/analysis_complete
-for rows the offline analyser has not yet reconciled, and only ever writes
-failure_reason/raw_reason for a runtime_status=SUCCESS row (which are blank
-to begin with on such a row -- a non-SUCCESS row's own runtime reason is
-never touched, see ANALYSABLE_RUNTIME_STATUSES below).
+  runtime_status     whether run_experiment.py finished successfully. Written
+                     by run_experiment_trials.sh and never changed here.
+  scientific_status  whether the recording passes the checks in
+                     analyse_experiment.py. Filled in by this script.
 
-A runtime-SUCCESS row can land in one of three final-or-provisional states,
-each with its own failure_reason meaning:
-  - analysis COMPLETED and PASSED: scientific_status=PASS, analysis_complete
-    =true, failure_reason='' (cleared, even if a prior pass left a
-    provisional note there -- see reconcile_row()).
-  - analysis COMPLETED and FAILED: scientific_status=FAIL, analysis_complete
-    =true, failure_reason=the offline scientific reason (e.g.
-    timeout_not_observed, robot_rock_collision).
-  - analysis could NOT be completed (event trace not on disk yet, or the
-    analyser itself raised): scientific_status=UNKNOWN, analysis_complete
-    =false (retryable on a later pass), failure_reason=a stable marker
-    ('event_trace_missing' or 'analysis_failed') distinct from a genuine
-    scientific failure reason, with the full detail in raw_reason. This
-    state is always provisional: whatever the row ends up with once
-    analysis_complete flips true (PASS/FAIL/UNKNOWN-uninterpretable)
-    overwrites it outright, never appends to it.
+A run can finish and still fail the analysis, for example because the robot
+touched a rock or because the timeout warning was never logged.
 
-This module has NO ROS imports (same discipline as analyse_experiment.py) —
-it works purely from the CSV files already on disk, plus analyse_experiment
-itself (also ROS-free) imported by file path.
+For a run that finished, the outcome is one of:
+  PASS     the analysis passed; failure_reason is empty.
+  FAIL     the analysis failed; failure_reason says why.
+  UNKNOWN  the recording is missing ('event_trace_missing') or could not be
+           read ('analysis_failed'). analysis_complete stays false and the row
+           is tried again next time.
+A run that did not finish is marked NOT_APPLICABLE and keeps its own reason.
 
-Schema
-------
-trials_index_v2.csv columns (see INDEX_V2_HEADER):
+Columns (INDEX_V2_HEADER):
     attempt_id, condition, trial_num, attempt_num,
     runtime_status,        SUCCESS | FAILED | TIMEOUT | LAUNCH_FAILED
     scientific_status,     PENDING | PASS | FAIL | UNKNOWN | NOT_APPLICABLE
     analysis_complete,     'true' | 'false'
     exit_code, failure_reason, raw_reason, event_csv, log_file, started_at
 
-failure_reason / raw_reason semantics (unchanged column names, reconciled
-meaning): if runtime_status != SUCCESS, these hold whatever
-run_experiment_trials.sh's map_failure_reason() derived at trial-exit time. If runtime_status == SUCCESS and
-scientific_status becomes FAIL, these are filled in with the offline
-scientific failure reason (failure_reason = the stable-vocabulary primary
-reason, raw_reason = the full untruncated detail, e.g. the complete
-causal_chain fail-reason list for Condition C) -- a runtime-SUCCESS row's
-failure_reason/raw_reason are otherwise blank, so this never clobbers a
-runtime-time value with a different meaning.
+failure_reason is a short standard name and raw_reason is the full detail.
 
-Old-schema safety: this script never appends to or rewrites a CSV whose header
-does not exactly match INDEX_V2_HEADER. See ensure_v2_index_path() and
-validate_v2_header(). The older trials_index.csv has no runtime/scientific
-split and is left untouched; run_experiment_trials.sh writes
-trials_index_v2.csv.
+A file with different columns, such as the older trials_index.csv, is never
+changed. No ROS installation is needed.
 
 Usage:
   python3 reconcile_trial_index.py <trials_index_v2.csv>
-    Reconciles every row with analysis_complete != 'true' in place
-    (atomic rewrite: tmp file + os.replace). Safe to call after every
-    single trial attempt -- already-reconciled rows are left untouched,
-    so repeated calls over a growing index are idempotent and cheap.
+    Updates every row that has not been analysed yet. It can be run as often as
+    needed, because finished rows are skipped.
 """
 import csv
 import os
@@ -84,7 +44,7 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-import analyse_experiment as ax  # noqa: E402  (ROS-free, see module docstring)
+import analyse_experiment as ax  # noqa: E402
 
 INDEX_V2_HEADER = [
     'attempt_id', 'condition', 'trial_num', 'attempt_num',
@@ -93,17 +53,13 @@ INDEX_V2_HEADER = [
     'event_csv', 'log_file', 'started_at',
 ]
 
-# Runtime statuses for which an event trace is worth analysing at all. A
-# LAUNCH_FAILED/TIMEOUT attempt may have no event_csv, or a truncated one
-# that never reached a trial_start/trial_end pair -- there is nothing
-# scientific to reconcile against a trial that never ran to completion at
-# the runtime level, so these are marked NOT_APPLICABLE without ever
-# invoking the offline analyser.
+# Only attempts that ran to the end are analysed. The others may have no
+# recording or an incomplete one, so they are marked NOT_APPLICABLE.
 ANALYSABLE_RUNTIME_STATUSES = ('SUCCESS',)
 
 
 class SchemaError(Exception):
-    """Raised when a CSV's header does not match INDEX_V2_HEADER."""
+    """The file does not have the expected columns."""
 
 
 def validate_v2_header(header):
@@ -111,11 +67,10 @@ def validate_v2_header(header):
 
 
 def versioned_sibling_path(path):
-    """trials_index.csv -> trials_index_v2.csv ; trials_index_v2.csv (if
-    somehow already wrong-schema) -> trials_index_v2_v2.csv. Used only to
-    SUGGEST a safe alternate path when the caller's requested path exists
-    with an incompatible header -- never returns a path that already
-    exists with content, so a fresh header can always be written there."""
+    """Suggest another file name when the requested one has different columns,
+    for example trials_index.csv becomes trials_index_v2.csv. Never returns a
+    file that already has content.
+    """
     base, ext = os.path.splitext(path)
     candidate = f'{base}_v2{ext}'
     n = 2
@@ -130,15 +85,12 @@ def versioned_sibling_path(path):
 
 
 def ensure_v2_index_path(requested_path):
-    """Returns a path SAFE to create/append V2 rows to, and a boolean
-    'created_fresh'. Never mutates or deletes anything.
+    """Return (path, created_fresh), where path is safe to add rows to.
 
-    - path does not exist                      -> (requested_path, True)
-    - path exists, header == INDEX_V2_HEADER    -> (requested_path, False)
-    - path exists, header is anything else      -> (versioned sibling, ...)
-      (item 5/6: old-schema index files are left completely untouched;
-      a clearly versioned new file is used instead, per instruction to
-      prefer a new file whenever there is any ambiguity)
+    - The file does not exist: use the requested path.
+    - It exists with the right columns: use it.
+    - It exists with other columns: leave it alone and use a new file name.
+    Nothing is changed or deleted here.
     """
     if not os.path.exists(requested_path):
         return requested_path, True
@@ -163,9 +115,9 @@ def read_index(path):
 
 
 def write_index_atomic(path, rows, header=INDEX_V2_HEADER):
-    """Atomic replace (tmp file + os.replace) -- same discipline as
-    experiment_recorder.py's own atomic-write ethos: a crash mid-write
-    must never leave trials_index_v2.csv truncated or half-written."""
+    """Write to a temporary file and then swap it in, so that a crash cannot
+    leave a half-written index.
+    """
     tmp_path = path + '.tmp'
     with open(tmp_path, 'w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=header)
@@ -178,9 +130,10 @@ def write_index_atomic(path, rows, header=INDEX_V2_HEADER):
 
 
 def scientific_verdict(result):
-    """result: analyse_experiment.analyse_trial()'s return dict.
-    Returns (scientific_status, failure_reason, raw_reason).
-    failure_reason/raw_reason are '' when scientific_status is not FAIL."""
+    """Turn the result of analyse_trial() into (scientific_status,
+    failure_reason, raw_reason). The two reasons are empty unless the status is
+    FAIL.
+    """
     condition = result.get('condition')
 
     if condition == 'reference':
@@ -211,37 +164,31 @@ def scientific_verdict(result):
             return 'FAIL', primary, raw
         return 'UNKNOWN', '', ''
 
-    # condition not identified from the trial's own trial_start event --
-    # nothing in analyse_experiment.py can classify this; not retryable.
+    # The condition could not be read from the recording, and trying again
+    # would not change that.
     return 'UNKNOWN', '', ''
 
 
 def reconcile_row(row):
-    """Mutates `row` in place. Returns True if it changed anything (used
-    only for the summary count -- write_index_atomic rewrites every row
-    regardless, so a no-op reconcile is always safe to call repeatedly)."""
+    """Update one row in place. Returns True if anything changed, which is used
+    only for the summary.
+    """
     if row.get('analysis_complete') == 'true':
         return False
 
     runtime_status = row.get('runtime_status', '')
     if runtime_status not in ANALYSABLE_RUNTIME_STATUSES:
-        # item 3 corollary: a runtime FAIL/TIMEOUT/LAUNCH_FAILED trial
-        # stays exactly that -- scientific analysis is not meaningful for
-        # a trial that never completed at the runtime level, and its
-        # existing runtime failure_reason/raw_reason are left untouched.
+        # The attempt did not run to the end, so there is nothing to analyse.
+        # The reasons already recorded are kept.
         row['scientific_status'] = 'NOT_APPLICABLE'
         row['analysis_complete'] = 'true'
         return True
 
     event_csv = row.get('event_csv', '')
     if not event_csv or not os.path.exists(event_csv):
-        # Trace not on disk (yet, or ever). analysis_complete stays 'false'
-        # so a later reconcile pass can retry once/if it appears -- this is
-        # "analysis could not be completed" (item 5), not a scientific
-        # verdict, so scientific_status is UNKNOWN rather than FAIL, but the
-        # reason is still recorded (a stable marker distinct from the
-        # scientific-failure vocabulary) so the index doesn't silently read
-        # as "nothing wrong yet" while the trace is missing.
+        # The recording is missing. This is not a failed trial, only one that
+        # has not been analysed, so the status is UNKNOWN. analysis_complete
+        # stays false and the row is tried again next time.
         row['scientific_status'] = 'UNKNOWN'
         row['analysis_complete'] = 'false'
         row['failure_reason'] = 'event_trace_missing'
@@ -250,13 +197,11 @@ def reconcile_row(row):
 
     try:
         result = ax.analyse_trial(event_csv)
-    except Exception as exc:  # noqa: BLE001 -- one bad trace must not abort the whole index
+    except Exception as exc:  # noqa: BLE001 (one bad recording must not stop the rest)
         sys.stderr.write(f'[reconcile] {row.get("attempt_id")}: analyser raised '
                           f'{type(exc).__name__}: {exc} -- leaving unreconciled\n')
-        # Same "could not complete" case as above (item 5), but the trace
-        # DOES exist and the analyser was actually invoked and failed on
-        # it -- a different, more concrete situation than "not written
-        # yet", so it gets its own stable reason.
+        # The recording exists but the analysis could not process it. This gets
+        # its own reason, separate from a missing recording.
         row['scientific_status'] = 'UNKNOWN'
         row['analysis_complete'] = 'false'
         row['failure_reason'] = 'analysis_failed'
@@ -266,38 +211,28 @@ def reconcile_row(row):
     status, failure_reason, raw_reason = scientific_verdict(result)
     row['scientific_status'] = status
     row['analysis_complete'] = 'true'
-    # Always OVERWRITE failure_reason/raw_reason with this pass's result,
-    # never append: the only way a row reaches this point with something
-    # already in those columns is a previous pass leaving a PROVISIONAL
-    # 'event_trace_missing'/'analysis_failed' note (analysis_complete was
-    # 'false', hence not caught by the early-return guard at the top of
-    # this function) -- a stale provisional note must never survive
-    # alongside, or worse concatenated onto, a now-definitive verdict
-    # (including a bare PASS, whose failure_reason is '' and must end up
-    # that way even if the row previously read 'event_trace_missing').
+    # Replace any earlier reason. A row that reaches this point may still carry
+    # 'event_trace_missing' or 'analysis_failed' from a previous pass, and that
+    # no longer applies.
     row['failure_reason'] = failure_reason
     row['raw_reason'] = raw_reason
     return True
 
 
 def reconcile_index(path):
-    """Validates `path`'s header (raises SchemaError rather than touching
-    an incompatible file), reconciles every not-yet-complete row, and
-    rewrites the file atomically. Returns a dict of summary counts."""
+    """Update every unfinished row in the file and save it. Raises SchemaError
+    if the columns are not the expected ones. Returns the summary counts.
+    """
     header, rows = read_index(path)
     if not validate_v2_header(header):
         raise SchemaError(
             f'{path} header does not match INDEX_V2_HEADER; refusing to '
             f'touch it. Expected {INDEX_V2_HEADER}, got {header}.')
 
-    # Row identification (item 7): reconcile_row() already keys strictly off
-    # each row's OWN event_csv field, never "the last row" or any other
-    # positional guess, so a duplicate attempt_id cannot make this function
-    # update the wrong row. This is a belt-and-suspenders surfacing of that
-    # situation, not a correctness dependency -- if it ever legitimately
-    # fires (it shouldn't: run_experiment_trials.sh's attempt_id is
-    # <condition>_<trial_num>_att<attempt_num>, unique per attempt), it says
-    # something upstream produced a duplicate, worth a human's attention.
+    # Attempt IDs should be unique, so a duplicate points to a problem in
+    # run_experiment_trials.sh. It is reported for someone to check. Each row
+    # is matched to its own recording, so a duplicate cannot cause the wrong
+    # row to be updated.
     seen_at = {}
     for i, row in enumerate(rows):
         aid = row.get('attempt_id')

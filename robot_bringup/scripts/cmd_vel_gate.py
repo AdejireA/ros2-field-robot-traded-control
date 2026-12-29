@@ -1,37 +1,24 @@
 #!/usr/bin/env python3
 """
-cmd_vel_gate — command-stream-loss injection for Condition C (dead-man test).
+Cut the autonomous command stream on request (Condition C).
 
-Sits between Nav2's smoothed output and the arbitration node's AUTO input:
+The gate sits between Nav2 and the arbitration node:
 
-    Nav2 (velocity_smoother) -> /cmd_vel_nav -> cmd_vel_gate -> /cmd_vel_auto -> arbitration_node -> /cmd_vel
+    Nav2 -> /cmd_vel_nav -> cmd_vel_gate -> /cmd_vel_auto -> arbitration_node -> /cmd_vel
 
-(navigation.launch.py experiment:=true wires controller_server/velocity_smoother
-to produce /cmd_vel_nav instead of /cmd_vel_auto directly — see that file's
-docstring for why velocity_smoother's INPUT also had to be remapped.)
+While it is open, every command passes through unchanged. While it is closed,
+commands are counted but not passed on, and nothing is sent in their place. To
+the arbitration node this looks like a crashed controller or a lost connection.
+Its own 0.5 s timeout then has to stop the robot, which is what Condition C
+measures.
 
-OPEN (gate passes, default): every /cmd_vel_nav message is immediately
-republished to /cmd_vel_auto, unchanged.
+Topics:
+    /gate/set    std_msgs/Bool    True opens the gate, False closes it
+    /gate/state  std_msgs/Bool    current state; late subscribers get it too
+    /gate/event  std_msgs/String  each change, with its simulation time
 
-CLOSED: /cmd_vel_nav messages are received and counted but NOT republished.
-No zero Twist is substituted. This is genuine command-stream silence, not a
-graceful stop — arbitration_node.py is untouched and unaware of the gate;
-its own AUTO_TIMEOUT (0.5 s) stale-command safety branch is what stops the
-robot, exactly as it would for any real loss of the autonomous command
-stream (crashed controller, dropped network link, etc).
-
-Control: publish std_msgs/Bool on /gate/set (True=open, False=closed).
-State:   /gate/state (std_msgs/Bool, TRANSIENT_LOCAL so a late subscriber —
-         e.g. experiment_recorder started after this node — immediately
-         sees the current state) plus a human-readable std_msgs/String on
-         /gate/event for every transition, timestamped with this node's own
-         sim-time reading (use_sim_time:=true) so the exact close instant is
-         recoverable without depending solely on message header stamps.
-
-Used only by the Condition A/B/C experiment (experiment.launch.py, navigation
-experiment:=true). Not part of full_system.launch.py / the production
-mode-arbitration path, and does not import or modify
-mode_arbitration/arbitration_node.py.
+Used only by experiment.launch.py. The normal launch (full_system.launch.py)
+does not include it.
 """
 import rclpy
 from rclpy.node import Node
@@ -97,8 +84,7 @@ class CmdVelGate(Node):
             self._forwarded += 1
             self._pub.publish(msg)
         else:
-            # CLOSED: deliberately do not forward and do not substitute a
-            # zero Twist — this silence is the Condition C failure mode.
+            # Closed: drop the command and send nothing in its place.
             self._dropped += 1
 
 

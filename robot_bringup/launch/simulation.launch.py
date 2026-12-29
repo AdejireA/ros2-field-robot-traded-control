@@ -1,14 +1,14 @@
 """
-Simulation launch — Gazebo Harmonic farm world + TurtleBot3 Waffle spawn + ROS↔Gz bridge.
+Start the simulated farm (Gazebo Harmonic) with the TurtleBot3 Waffle robot.
 
-Topics after launch:
-  /scan               — LaserScan from lidar
-  /odom               — Odometry from diff-drive plugin
-  /imu                — Imu from IMU sensor
-  /camera/image_raw   — Image from front camera
-  /tf                 — Transform tree (odom→base_footprint)
-  /cmd_vel            — TwistStamped input to robot (written by mode_arbitration)
-  /joint_states       — Wheel joint states
+Topics available afterwards:
+  /scan              laser scan
+  /odom              odometry: position and speed from the wheels
+  /imu               accelerometer and gyroscope
+  /camera/image_raw  front camera
+  /tf                coordinate frames
+  /cmd_vel           velocity commands to the robot
+  /joint_states      wheel positions
 """
 
 import os
@@ -33,17 +33,18 @@ from launch_ros.substitutions import FindPackageShare
 def generate_launch_description():
     use_sim_time = LaunchConfiguration('use_sim_time', default='true')
 
-    # TurtleBot3 Waffle URDF for robot_state_publisher (Nav2 needs the TF tree)
+    # Robot description (URDF), needed to work out where each part of the robot
+    # is.
     tb3_urdf = '/opt/ros/jazzy/share/turtlebot3_description/urdf/turtlebot3_waffle.urdf'
 
-    # robot_state_publisher reads the URDF (processed by xacro for namespace arg)
+    # xacro turns the template into a plain URDF.
     robot_description = Command(['xacro ', tb3_urdf])
 
     world_file = PathJoinSubstitution(
         [FindPackageShare('farm_world'), 'worlds', 'farm.sdf']
     )
 
-    # ── Gazebo Harmonic ──────────────────────────────────────────────────────
+    # Gazebo Harmonic
     gz_sim = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution(
@@ -53,7 +54,7 @@ def generate_launch_description():
         launch_arguments={'gz_args': ['-r ', world_file]}.items(),
     )
 
-    # ── robot_state_publisher ────────────────────────────────────────────────
+    # robot_state_publisher
     rsp = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
@@ -64,32 +65,33 @@ def generate_launch_description():
         ],
     )
 
-    # ── ROS ↔ Gazebo topic bridge ────────────────────────────────────────────
-    #   Notation:  @  bidirectional
-    #              ]  ROS publishes  → Gz subscribes
-    #              [  Gz publishes   → ROS subscribes
+    # Bridge between ROS and Gazebo topics. The symbol gives the direction:
+    #   @  both ways
+    #   ]  ROS to Gazebo
+    #   [  Gazebo to ROS
     bridge = Node(
         package='ros_gz_bridge',
         executable='parameter_bridge',
         name='ros_gz_bridge',
         output='screen',
         arguments=[
-            # TwistStamped→gz.msgs.Twist: bridge strips header; diff-drive accepts gz.msgs.Twist
+            # Velocity commands. The bridge drops the timestamp, which Gazebo
+            # does not use.
             '/cmd_vel@geometry_msgs/msg/TwistStamped]gz.msgs.Twist',
-            # Odometry: Gz → ROS
+            # Odometry
             '/odom@nav_msgs/msg/Odometry[gz.msgs.Odometry',
-            # Lidar scan: Gz → ROS
+            # Laser scan
             '/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan',
-            # Camera image + info: Gz → ROS
+            # Camera
             '/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
             '/camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo',
-            # IMU: Gz → ROS
+            # IMU
             '/imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
-            # Transform tree from diff-drive: Gz → ROS
+            # Coordinate frames
             '/tf@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V',
-            # Wheel joint states: Gz → ROS (required by robot_state_publisher)
+            # Wheel positions, needed by robot_state_publisher
             '/joint_states@sensor_msgs/msg/JointState[gz.msgs.Model',
-            # Simulation clock: Gz → ROS
+            # Simulation clock
             '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
         ],
         parameters=[{'use_sim_time': use_sim_time}],

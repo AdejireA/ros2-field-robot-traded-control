@@ -9,11 +9,9 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 
 
-# ============================================================
-# PATHS
-# ============================================================
+# Paths
 
-# Repository root, derived from this script's own location:
+# Repository root, found from this script's own location:
 #   <repo>/robot_bringup/scripts/plot_results.py
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,12 +22,10 @@ OUT = REPO_ROOT / "results/final/charts"
 OUT.mkdir(parents=True, exist_ok=True)
 
 
-# ============================================================
-# HELPERS
-# ============================================================
+# Helpers
 
 def number(value):
-    """Convert CSV value to a finite float."""
+    """Convert a CSV value to a number."""
     try:
         x = float(value)
         return x if math.isfinite(x) else None
@@ -38,16 +34,14 @@ def number(value):
 
 
 def trial_number(trial_id):
-    """Extract trial number from A_01, B_02, etc."""
+    """Get the trial number from an ID such as A_01."""
     match = re.search(r"(\d+)$", str(trial_id))
     if not match:
         return 999
     return int(match.group(1))
 
 
-# ============================================================
-# LOAD SUMMARY
-# ============================================================
+# Load the summary
 
 with SUMMARY.open(newline="") as f:
     rows = list(csv.DictReader(f))
@@ -98,9 +92,7 @@ A_values = [v for _, v in A]
 B_values = [v for _, v in B]
 
 
-# ============================================================
-# STATISTICS
-# ============================================================
+# Statistics
 
 A_mean = statistics.mean(A_values)
 B_mean = statistics.mean(B_values)
@@ -127,9 +119,7 @@ print(f"Overhead:         +{overhead_pct:.1f}%")
 print()
 
 
-# ============================================================
-# COMMON FIGURE SETTINGS
-# ============================================================
+# Settings shared by the figures
 
 plt.rcParams.update({
     "font.size": 12,
@@ -141,10 +131,7 @@ plt.rcParams.update({
 })
 
 
-# ============================================================
-# FIGURE 1
-# BAR CHART: MEAN MISSION COMPLETION TIME
-# ============================================================
+# Figure 1: mean mission completion time
 
 fig, ax = plt.subplots(figsize=(8, 6))
 
@@ -165,7 +152,7 @@ ax.set_title("Mission Completion Time by Experimental Condition")
 ax.grid(axis="y", linestyle="--", alpha=0.4)
 ax.set_axisbelow(True)
 
-# Start at zero so bar lengths are not visually exaggerated.
+# Start the axis at zero so that the bars can be compared fairly.
 ax.set_ylim(0, max(means) * 1.22)
 
 for bar, mean, sd in zip(bars, means, errors):
@@ -197,10 +184,7 @@ fig.savefig(svg1, bbox_inches="tight")
 plt.close(fig)
 
 
-# ============================================================
-# FIGURE 2
-# DIRECT A vs B COMPARISON ACROSS ALL 20 TRIALS
-# ============================================================
+# Figure 2: Conditions A and B, trial by trial
 
 fig, ax = plt.subplots(figsize=(11, 6))
 
@@ -222,7 +206,7 @@ ax.plot(
     label=f"Manual Intervention (B), mean = {B_mean:.2f} s",
 )
 
-# Mean reference lines
+# Lines at the mean of each condition
 ax.axhline(
     A_mean,
     linestyle="--",
@@ -258,9 +242,7 @@ fig.savefig(svg2, bbox_inches="tight")
 plt.close(fig)
 
 
-# ============================================================
-# DONE
-# ============================================================
+# Done
 
 print("===== CHARTS GENERATED =====")
 print(png1)

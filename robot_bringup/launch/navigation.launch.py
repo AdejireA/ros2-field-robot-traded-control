@@ -1,49 +1,36 @@
 """
-Navigation launch — Nav2 stack with static map->odom transform, AMCL, or SLAM Toolbox.
+Start Nav2, the ROS 2 navigation system.
 
 Arguments:
-  use_slam   (default false) — true = online SLAM, false = a saved map + localisation
-                                (see `experiment` below for which localisation)
-  map_file   (default '')    — absolute path to map YAML (only used when use_slam=false)
+  use_slam     (default false)  true = build a map while driving,
+                                false = use a saved map
+  map_file     (default '')     full path to the saved map's YAML file
   use_sim_time (default true)
-  nav2       (default true)  — false = skip the full Nav2 stack (controller/planner/
-                                bt_navigator/behavior/waypoint_follower/smoother/
-                                localisation) entirely; only slam_toolbox (if
-                                use_slam=true) is brought up, under its own minimal
-                                lifecycle manager. For mapping-only runs (e.g.
-                                slam_coverage_drive.py, which drives via direct
-                                /cmd_vel_teleop and never touches Nav2) — saves the
-                                CPU/RAM the unused Nav2 stack would otherwise cost.
+  nav2         (default true)   false = start only slam_toolbox, for mapping
+  experiment   (default false)  true = the setup used in the experiment
 
-When use_slam=false, `experiment` selects what publishes map->odom. It is always
-exactly one of the two:
-  experiment=false (default, used by full_system.launch.py): a static
-    map->odom transform fixed to the known spawn pose.
-  experiment=true (used by experiment.launch.py): nav2_amcl, which keeps
-    correcting map->odom from the saved map and /scan. On the long experiment
-    route the static transform was not good enough: odometry drift reached
-    about 0.55 m after one corridor and later led to a ridge collision. AMCL's
-    parameters are in nav2_params.yaml.
+With a saved map, `experiment` also decides how the robot's position on the map
+is found:
+  false  a fixed transform set to the known starting point
+  true   AMCL, which keeps correcting the position from the laser scan. On the
+         long experiment route the fixed transform was not accurate enough: the
+         error reached about 0.55 m after one corridor and later led to a
+         collision with a ridge.
 
-Nav2 controller output is remapped (default, experiment:=false):
-  /cmd_vel          →  /cmd_vel_auto
-  /cmd_vel_smoothed →  /cmd_vel_auto
-so that the mode_arbitration node controls final robot velocity.
+Nav2's velocity commands do not go straight to the robot. Default:
+  controller and smoother  ->  /cmd_vel_auto  ->  arbitration node
 
-  experiment (default false) — when true, reroutes Nav2's output
-  through cmd_vel_gate instead of straight to cmd_vel_auto:
-    /cmd_vel          →  /cmd_vel_nav_raw   (controller_server, unsmoothed)
-    /cmd_vel_nav_raw  →  velocity_smoother input
-    /cmd_vel_smoothed →  /cmd_vel_nav       (smoother output — cmd_vel_gate's input)
-  This also avoids a feedback loop present in the default wiring. There,
-  velocity_smoother's input is not remapped, so it subscribes to 'cmd_vel',
-  which is arbitration_node's OUTPUT and not the controller's. In AUTO mode the
-  smoother then echoes arbitration's own output back into /cmd_vel_auto, which
-  can keep refreshing arbitration's _last_auto_time after the real Nav2
-  controller has gone silent and so mask a command loss. With experiment:=true
-  the smoother has its own input, so closing cmd_vel_gate gives real silence.
+With experiment:=true they pass through the gate first:
+  controller  ->  /cmd_vel_nav_raw  ->  velocity smoother
+              ->  /cmd_vel_nav      ->  cmd_vel_gate
+              ->  /cmd_vel_auto     ->  arbitration node
 
-Prerequisites:
+The default has a known weakness. The smoother listens to /cmd_vel, which is
+the arbitration node's own output, so in AUTO it can send old commands back to
+/cmd_vel_auto after Nav2 has gone silent and hide the loss. In the experiment
+setup the smoother listens to Nav2 only, so closing the gate gives real silence.
+
+Install once:
   sudo apt install ros-jazzy-nav2-bringup ros-jazzy-slam-toolbox
 """
 
@@ -77,10 +64,10 @@ def launch_setup(context, *args, **kwargs):
     common = [params_file, {'use_sim_time': use_sim_time}]
 
     if not nav2_enabled:
-        # Mapping-only path: skip the full Nav2 stack entirely (not used by
-        # slam_coverage_drive.py, which drives via direct /cmd_vel_teleop and
-        # never touches Nav2/static map->odom transform) — only slam_toolbox goes up, if requested,
-        # under its own minimal lifecycle manager so it still reaches ACTIVE.
+        # Mapping only: skip Nav2 and start just slam_toolbox, if it was asked
+        # for. slam_coverage_drive.py drives the robot directly and does not
+        # need Nav2. slam_toolbox still needs a lifecycle manager, the node
+        # that switches other nodes on in order.
         light_nodes = []
         if use_slam:
             light_nodes.append(
@@ -110,7 +97,7 @@ def launch_setup(context, *args, **kwargs):
             )
         return light_nodes
 
-    # ── Shared Nav2 nodes (always active) ────────────────────────────────────
+    # Nav2 nodes
     nav2_nodes = []
 
     nav2_nodes.append(
@@ -121,8 +108,8 @@ def launch_setup(context, *args, **kwargs):
             namespace='',
             output='screen',
             parameters=common,
-            # Default: arbitration node controls /cmd_vel_auto directly.
-            # experiment:=true: route through cmd_vel_gate first (see docstring).
+            # Default: send commands to the arbitration node. Experiment: send
+            # them to the smoother and the gate first.
             remappings=[('cmd_vel', 'cmd_vel_nav_raw' if experiment else 'cmd_vel_auto')],
         )
     )
@@ -190,14 +177,13 @@ def launch_setup(context, *args, **kwargs):
             namespace='',
             output='screen',
             parameters=common,
-            # Default (experiment:=false): input left on its relative default
-            # ('cmd_vel', which resolves to arbitration_node's OUTPUT — see the
-            # docstring's "latent wiring issue" note); output remapped to
-            # cmd_vel_auto (default wiring).
-            # experiment:=true: input explicitly wired to the raw (unsmoothed)
-            # controller output so the smoother is decoupled from arbitration's
-            # output, and its smoothed output becomes cmd_vel_nav (the gate's
-            # input) instead of cmd_vel_auto directly.
+            # The velocity smoother limits how quickly the commanded speed can
+            # change. Remapping decides which topics it reads and writes.
+            #
+            # Default: it reads 'cmd_vel', which is also the arbitration node's
+            # output (see the note in the docstring), and writes cmd_vel_auto.
+            # Experiment: it reads Nav2's raw commands and writes cmd_vel_nav,
+            # which goes through the gate before reaching the arbitration node.
             remappings=(
                 [('cmd_vel', 'cmd_vel_nav_raw'), ('cmd_vel_smoothed', 'cmd_vel_nav')]
                 if experiment else
@@ -206,7 +192,7 @@ def launch_setup(context, *args, **kwargs):
         )
     )
 
-    # ── Localisation: static map->odom transform + map_server OR slam_toolbox ──
+    # Position on the map: saved map or SLAM
     if use_slam:
         nav2_nodes.append(
             LifecycleNode(
@@ -245,19 +231,17 @@ def launch_setup(context, *args, **kwargs):
             )
         )
 
-        # Exactly one node publishes map->odom, chosen by `experiment`:
+        # The robot's position on the map depends on the map-to-odometry
+        # transform, and only one node may publish it:
         #
-        #   experiment:=false (default, full_system.launch.py): the static
-        #   transform below, fixed to the known spawn pose.
+        # - Default: the fixed transform below, set to the known starting
+        #   point.
+        # - Experiment: AMCL, which matches the laser scan to the map.
         #
-        #   experiment:=true (experiment.launch.py): nav2_amcl
-        #   (amcl.tf_broadcast: true in nav2_params.yaml).
-        #
-        # The static transform is right only at the start. Odometry drift after
-        # that goes straight into the map-frame pose: about 0.55 m after
-        # Corridor 1, and later the robot climbed a crop ridge while Nav2 still
-        # placed it on the Corridor 3 centreline. AMCL corrects the drift by
-        # matching /scan against the map.
+        # The fixed transform is right only at the start, because wheel
+        # odometry drifts as the robot drives. The error was about 0.55 m after
+        # Corridor 1, and later the robot climbed a ridge while Nav2 still
+        # placed it in the middle of Corridor 3. AMCL corrects for the drift.
         if experiment:
             nav2_nodes.append(
                 LifecycleNode(
@@ -270,8 +254,8 @@ def launch_setup(context, *args, **kwargs):
                 )
             )
         else:
-            # Static map->odom transform (replaces AMCL for simulation).
-            # Spawn at map (-9.5, -10.0) yaw=90deg, odom starts at (0,0,0) yaw=0.
+            # Fixed transform. The robot starts at (-9.5, -10.0) on the map,
+            # facing north, while odometry starts at zero.
             nav2_nodes.append(
                 Node(
                     package='tf2_ros',
@@ -286,15 +270,8 @@ def launch_setup(context, *args, **kwargs):
                 )
             )
 
-        # amcl (experiment:=true only) is listed immediately after
-        # map_server -- nav2_lifecycle_manager activates managed nodes in
-        # list order, and amcl needs map_server already ACTIVE (publishing
-        # /map, transient-local) before it can localise against it. It is
-        # a LifecycleNode like the others here -- it must be under the
-        # SAME lifecycle manager to ever reach ACTIVE at all; the
-        # static_transform_publisher it replaces was a plain Node (never
-        # lifecycle-managed), so the rest of this list is otherwise
-        # unchanged from the experiment:=false case.
+        # The lifecycle manager switches nodes on in this order. AMCL needs the
+        # map, so it comes straight after map_server.
         managed = ['map_server'] + (['amcl'] if experiment else []) + [
             'controller_server',
             'smoother_server',
@@ -306,7 +283,7 @@ def launch_setup(context, *args, **kwargs):
         ]
         lm_name = 'lifecycle_manager'
 
-    # ── Lifecycle manager ─────────────────────────────────────────────────────
+    # Lifecycle manager
     nav2_nodes.append(
         Node(
             package='nav2_lifecycle_manager',

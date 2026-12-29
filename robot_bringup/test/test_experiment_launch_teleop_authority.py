@@ -1,21 +1,14 @@
 #!/usr/bin/env python3
 """
-test_experiment_launch_teleop_authority.py — static test that
-only one node publishes /cmd_vel_teleop.
+Tests that only one program sends manual commands (/cmd_vel_teleop).
 
-No ROS runtime, no Gazebo. Loads experiment.launch.py, builds its
-LaunchDescription, and evaluates the launch conditions on the
-keyboard_teleop and teleop_sequence Node actions for both values of
-scripted_teleop:
+Loads experiment.launch.py without starting anything and checks which nodes it
+would start:
+  scripted_teleop:=true   teleop_sequence only
+  scripted_teleop:=false  keyboard_teleop only
+Also checks that keyboard_teleop appears in one launch file only, and once.
 
-  scripted_teleop:=true   -> teleop_sequence launched, keyboard_teleop NOT
-  scripted_teleop:=false  -> keyboard_teleop launched, teleop_sequence NOT
-
-Also asserts there is exactly ONE keyboard_teleop launch action across every
-launch file in robot_bringup/launch (no duplicate launch paths).
-
-Run directly:  python3 test_experiment_launch_teleop_authority.py
-Exit code 0 iff every case passes.
+Run:  python3 test_experiment_launch_teleop_authority.py   (exit 0 if all pass)
 """
 import glob
 import importlib.util
@@ -65,8 +58,8 @@ def test_condition_truth_table():
 
 
 def test_single_keyboard_teleop_launch_path():
-    # Source scan: exactly one launch file references keyboard_teleop, and it
-    # is experiment.launch.py (no duplicate launch inclusion / second file).
+    # keyboard_teleop must appear in experiment.launch.py and in no other
+    # launch file.
     hits = []
     for path in glob.glob(os.path.join(_LAUNCH_DIR, '*.launch.py')):
         with open(path) as fh:
@@ -74,7 +67,7 @@ def test_single_keyboard_teleop_launch_path():
                 hits.append(os.path.basename(path))
     assert hits == ['experiment.launch.py'], \
         f'keyboard_teleop must be launched from exactly one launch file, got {hits}'
-    # ...and exactly once within that file.
+    # It must also appear there only once.
     with open(_EXP_LAUNCH) as fh:
         n = fh.read().count("executable='keyboard_teleop'")
     assert n == 1, f'keyboard_teleop declared {n}x in experiment.launch.py'
@@ -82,7 +75,7 @@ def test_single_keyboard_teleop_launch_path():
 
 
 def test_experiment_launch_generates():
-    _load(_EXP_LAUNCH).generate_launch_description()   # must not raise
+    _load(_EXP_LAUNCH).generate_launch_description()  # must not raise an error
     print('  ok: experiment.launch.py imports + generates cleanly')
 
 

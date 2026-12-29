@@ -1,78 +1,53 @@
 #!/usr/bin/env python3
 """
-reset_trial — readiness gate for the S1 (full relaunch) reset strategy.
+Check that everything is ready before a trial starts.
 
-Waits until every subsystem a trial needs is actually up AND in the
-expected initial state before run_experiment.py sends the first goal.
-Every check is reported under a SPECIFIC name (never a bare
-"readiness_or_launch_timeout") so run_experiment_trials.sh can write a
-precise failure_reason into trials_index.csv.
+run_experiment_trials.sh restarts the simulator and all ROS 2 nodes for every
+trial. This script waits until each part is running and in its starting state.
+Every check has its own name, so a failed trial shows what went wrong.
 
-Checks: clock_advancing, odom_publishing, odom_near_reset_origin,
-  scan_publishing, tf_map_to_base_link, map_pose_near_spawn,
-  bt_navigator_active, arbitration_node_up, arbitration_initial_manual,
-  no_residual_nav2_goal, correct_map_loaded (dimensions + resolution + origin +
-  occupied-cell count, cross-checked against the map file on disk right now --
-  not a hard-coded historical figure that would go stale after a legitimate map
-  regeneration) (--experiment only) amcl_active, map_to_odom_transform_present,
-  no_competing_static_map_to_odom
-    The experiment localises with AMCL, not with the static map->odom transform
-    of the default launch. These checks make sure that AMCL is active, that a
-    map->odom transform exists and that the static publisher is not also
-    running.
+Always checked:
+  clock_advancing                 simulation time is running
+  odom_publishing                 odometry is arriving
+  odom_near_reset_origin          odometry starts near zero
+  scan_publishing                 laser scans are arriving
+  tf_map_to_base_link             the robot's map position is available
+  map_pose_near_spawn             that position is near the starting point
+  bt_navigator_active             Nav2 is ready to accept goals
+  arbitration_node_up             the arbitration node is running
+  arbitration_initial_manual      the robot starts in MANUAL
+  no_residual_nav2_goal           no goal is left from an earlier run
+  map_fingerprint_available       the map files can be read
+  correct_map_loaded              Nav2's map matches the files on disk
+
+With --experiment:
+  amcl_active, map_to_odom_transform_present, no_competing_static_map_to_odom
+      AMCL, and nothing else, is providing the robot's position on the map.
   amcl_nomotion_service_available, amcl_nomotion_update_ok,
   amcl_fresh_pose_received, initial_pose_position_ok, initial_pose_heading_ok
-    AMCL has localised the robot at the known spawn (-9.5, -10.0,
-    yaw=+1.5708). A stationary AMCL does not keep republishing /amcl_pose, so
-    the age of the last message says nothing. Instead the script records the
-    simulation time, calls AMCL's /request_nomotion_update service and waits
-    (bounded) for an /amcl_pose stamped after that time.
-  cmd_vel_gate_up, gate_initial_open,
-  experiment_recorder_up, recorder_file_open (parses the recorder's
-  now-persistent structured status line -- "file_open=true .. healthy=true" --
-  which is republished every second, not a one-shot message a heartbeat then
-  overwrites), cmd_vel_topic_present, cmd_vel_nav_topic_present,
-  cmd_vel_auto_topic_present, pose_map_topic_present (--experiment
-  --scripted-teleop only) teleop_sequence_up, teleop_sequence_idle,
-  keyboard_teleop_absent -- no 'keyboard_teleop' node in the graph
-    (keyboard_teleop publishes a 10 Hz zero stream to /cmd_vel_teleop with no
-    interactive TTY, so it must not run in scripted mode; experiment.launch.py
-    now gates it behind scripted_teleop:=false, and stale copies from a prior
-    run fail this check),
-  teleop_exclusive_publisher -- /cmd_vel_teleop has exactly ONE publisher
-    endpoint and (where the rclpy graph endpoint API resolves node names)
-    that publisher is 'teleop_sequence'. If node-name resolution is
-    unavailable this degrades to "publisher count == 1" and the report notes
-    the limitation.
-  (--experiment --expect-rock={yes,no} only) the
-  gz-sim Harmonic contact sensor here is EVENT-DRIVEN, not a heartbeat -- with
-  the rock spawned and untouched, a 10 s observation on BOTH the gz topic and
-  the bridged ROS topic produced zero Contacts messages. So "received a
-  Contacts message" cannot be used to prove the rock/sensor exist; it only ever
-  means a real physical contact occurred. Presence/absence is now proven by the
-  entity + sensor-publisher + bridge chain instead: Condition B now spawns TWO
-  rocks (obstacle_rock_c1, obstacle_rock_c3 -- experiment_common.INTERVENTIONS)
-  for its two intervention instances B1/B2. Readiness proves BOTH.
-  expect_rock=yes (Condition B), per rock <cX> in {c1, c3}:
-    rock_<cX>_contact_bridge_up  -- the 'contact_bridge_<cX>' NODE is up AND
-      it has a live publisher endpoint on that rock's ROS contact topic
-      (count_publishers > 0; a stale topic NAME from an earlier run has
-      zero publishers -- runtime-confirmed).
-    rock_<cX>_spawn_confirmed    -- "rock entity + sensor + bridge chain
-      confirmed present", NOT ">=1 contact message". Requires that rock's
-      entity present in Gazebo (via `gz model --list`) AND its ROS contact
-      topic to have a live publisher endpoint. FAILS CLOSED if the `gz` CLI
-      cannot be run.
-  expect_rock=no (Condition A/C):
-    rock_absent_as_expected -- for EVERY rock: its contact_bridge_<cX> node
-      must NOT be up AND its ROS contact topic must have NO publisher
-      endpoint AND, where the `gz` CLI is available, its entity must be
-      absent from Gazebo. Zero Contacts messages is NOT absence proof -- an
-      untouched present rock also produces zero messages.
+      AMCL has given a new estimate and it matches the starting point.
+  cmd_vel_gate_up, gate_initial_open
+      The Condition C gate is running and open.
+  experiment_recorder_up, recorder_file_open
+      The recorder is running and writing to its file.
+  cmd_vel_topic_present, cmd_vel_nav_topic_present,
+  cmd_vel_auto_topic_present, pose_map_topic_present
+      The topics that will be recorded exist.
 
-Usable as a library — wait_for_ready() returns (ok: bool, report: dict).
+With --experiment --scripted-teleop:
+  teleop_sequence_up, teleop_sequence_idle
+      The scripted operator is running and waiting.
+  keyboard_teleop_absent, teleop_exclusive_publisher
+      Nothing else is sending manual commands.
 
-Standalone:
+With --experiment --expect-rock:
+  yes (Condition B): rock_<cX>_contact_bridge_up and rock_<cX>_spawn_confirmed
+      for each rock (c1 and c3).
+  no (Conditions A and C): rock_absent_as_expected.
+
+Other scripts can call wait_for_ready(), which returns (ok, report).
+
+Usage:
     python3 reset_trial.py [--experiment] [--scripted-teleop]
                             [--expect-rock {yes,no}] [--timeout 90]
 """
@@ -107,52 +82,47 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import experiment_common as ec
 
 CHECK_TIMEOUT_DEFAULT = 90.0
-ODOM_ORIGIN_TOLERANCE_M = 1.0     # generous: allow for a brief settle motion
-SPAWN_POSE_TOLERANCE_M = 1.0      # generous: allow for a brief settle motion
+ODOM_ORIGIN_TOLERANCE_M = 1.0  # m; the robot settles slightly after it appears
+SPAWN_POSE_TOLERANCE_M = 1.0  # m; same reason
 EXPECTED_MAP_WIDTH = 520
 EXPECTED_MAP_HEIGHT = 560
 EXPECTED_MAP_RESOLUTION = 0.05
 MAP_YAML_PATH = os.path.expanduser('~/ros2_ws/src/nav2_config/maps/farm_map.yaml')
 MAP_ORIGIN_TOLERANCE_M = 0.01
-MAP_OCCUPIED_COUNT_TOLERANCE_FRAC = 0.02  # 2% -- PGM-vs-OccupancyGrid threshold rounding
+MAP_OCCUPIED_COUNT_TOLERANCE_FRAC = 0.02  # 2%, for rounding between the image and the loaded map
 
-# Condition B spawns TWO rocks (obstacle_rock_c1, obstacle_rock_c3) for its two
-# intervention instances. Readiness must prove BOTH present (Condition B) /
-# BOTH absent (A/C). experiment_common.INTERVENTIONS is the single source of
-# truth.
+# The two Condition B rocks. Both must be present for Condition B and both
+# absent for A and C.
 ROCKS = [
     {
         'id': iv['id'],
         'entity': iv['rock_entity'],
         'contact_topic': iv['contact_topic'],
-        # launch names the bridge contact_bridge_<suffix> (entity's last _ part)
+        # The launch file names each bridge after the last part of the rock's
+        # name.
         'bridge_node': f"contact_bridge_{iv['rock_entity'].split('_')[-1]}",
-        'key_tag': iv['rock_entity'].split('_')[-1],   # 'c1' / 'c3'
+        'key_tag': iv['rock_entity'].split('_')[-1],  # 'c1' or 'c3'
     }
     for iv in ec.INTERVENTIONS
 ]
-# Back-compat single-topic alias (== the B2 / Corridor-3 rock).
+# The B2 rock's topic, for code written for a single rock.
 ROCK_CONTACT_TOPIC = ROCKS[1]['contact_topic']
-GZ_WORLD_NAME = ec.GZ_WORLD_NAME               # matches farm.sdf <world name=...>
-GZ_BIN = shutil.which('gz')                    # None if the gz CLI is not on PATH
+GZ_WORLD_NAME = ec.GZ_WORLD_NAME  # world name in farm.sdf
+GZ_BIN = shutil.which('gz')  # None if the gz command is not installed
 
 
 def _gz_model_present(model_name, timeout_s=6.0):
-    """Positive Gazebo-side entity check -- the contact sensor is event-driven here,
-    so a spawned but untouched rock cannot be proven via Contacts messages.
+    """Ask Gazebo whether a model exists, using the `gz model --list` command.
 
-    `gz model --list` is used rather than gz-transport from Python because
-    reset_trial.py is an rclpy-only process with no gz-transport binding;
-    shelling out to the same `gz` CLI the operator already uses (same shell
-    environment, so GZ_PARTITION / GZ_TRANSPORT match the running sim) is
-    the robust option. Bounded by `timeout_s`.
+    The rock's contact sensor cannot answer this, because it sends nothing
+    until something touches the rock.
 
-    Returns True  -- model present,
-            False -- `gz` ran and the model is not listed,
-            None  -- `gz` could not be run / parsed (caller decides;
-                     Condition B treats None as a FAILED check, Condition
-                     A/C treats it as "cannot confirm, fall back to the
-                     ROS-side evidence")."""
+    Returns:
+    - True if the model is listed
+    - False if the command ran and the model is not listed
+    - None if the command could not be run; Condition B counts this as a
+      failure, while A and C rely on the ROS checks instead
+    """
     if GZ_BIN is None:
         return None
     try:
@@ -170,15 +140,11 @@ def _gz_model_present(model_name, timeout_s=6.0):
 
 ACTIVE_GOAL_STATUSES = (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING)
 
-# reset_trial subscribed to /map with default QoS (RELIABLE + VOLATILE), but
-# Nav2's map_server publishes /map as RELIABLE + TRANSIENT_LOCAL (confirmed by
-# manual runtime QoS inspection -- the disk and runtime map fingerprints were
-# identical; the map was NEVER the problem). A VOLATILE subscriber that
-# connects after a TRANSIENT_LOCAL publisher's one-shot latched sample has
-# already gone out never receives it and waits indefinitely. This QoS profile
-# (matching map_server's own) is reused for every other topic in this file with
-# the SAME durability -- see the audit at each subscription site below for
-# which ones actually needed it and which were already correctly volatile.
+# Quality of service (QoS) settings decide how ROS 2 delivers messages. Some
+# topics here are published once and kept for later subscribers ("transient
+# local"), for example /map. A subscriber with the default settings that joins
+# after that single message never receives it, so these settings are used for
+# every topic of that kind.
 LATCHED_STATUS_QOS = QoSProfile(
     depth=1,
     reliability=QoSReliabilityPolicy.RELIABLE,
@@ -188,18 +154,13 @@ LATCHED_STATUS_QOS = QoSProfile(
 
 
 def _expected_map_fingerprint():
-    """Reads the map YAML + PGM ON DISK RIGHT NOW and returns
-    (width, height, resolution, origin_xy, occupied_count) -- the ground
-    truth this trial SHOULD have loaded. Deliberately not a hard-coded
-    historical figure: if the farm is legitimately regenerated, this
-    recomputes rather than going stale.
+    """Read the map files and return (width, height, resolution, origin_xy,
+    occupied_count), which the map loaded by Nav2 must match.
 
-    FAILS CLOSED. Returns None if the map files, PyYAML, or PIL aren't
-    available or the file can't be parsed -- this used to make
-    correct_map_loaded silently degrade to a dimensions/resolution-only check,
-    which is exactly the "quietly hope it's fine" behaviour a readiness gate
-    must not have. The caller treats None as an outright correct_map_loaded
-    FAILURE (map_fingerprint_unavailable), not a reason to check less."""
+    The values are read from disk each time, so they stay correct if the map is
+    generated again. Returns None if the files or the Python packages needed to
+    read them are missing, and the caller counts that as a failed check.
+    """
     try:
         import yaml
         from PIL import Image
@@ -208,7 +169,7 @@ def _expected_map_fingerprint():
         pgm_path = os.path.join(os.path.dirname(MAP_YAML_PATH), meta['image'])
         img = Image.open(pgm_path)
         w, h = img.size
-        occupied = sum(1 for px in img.getdata() if px < 10)  # trinary "occupied" ~0
+        occupied = sum(1 for px in img.getdata() if px < 10)  # dark pixels are occupied
         origin = tuple(meta['origin'][:2])
         return w, h, float(meta['resolution']), origin, occupied
     except Exception:
@@ -231,41 +192,23 @@ class _Probe(Node):
         self.map_occupied_count = None
         self.nav2_goal_active = None
         self.rock_contact_msg_count = 0
-        # AMCL's own reported pose, for the freshness/position/heading checks
-        # below. None of these are touched outside --experiment mode.
+        # AMCL's estimate, used only with --experiment.
         self.amcl_pose_xy = None
         self.amcl_pose_yaw = None
         self.amcl_pose_header_t = None
 
-        # Genuinely continuous/volatile streams -- left at default QoS
-        # (RELIABLE + VOLATILE, depth 10). None of these are latched: /clock
-        # and /odom publish continuously from simulation start; /scan
-        # publishes continuously from the LIDAR bridge; /current_mode is
-        # published by arbitration_node.py with plain default QoS too
-        # (confirmed by reading its publisher -- no mismatch to fix here).
+        # Topics published all the time. The default settings are fine for
+        # these.
         self.create_subscription(Clock, '/clock', self._clock_cb, 10)
         self.create_subscription(Odometry, '/odom', self._odom_cb, 10)
         self.create_subscription(LaserScan, '/scan', self._scan_cb, 10)
         self.create_subscription(String, '/current_mode', self._mode_cb, 10)
 
-        # Latched/transient-local publishers (audit, item 3): confirmed by
-        # reading each publisher's own QoS profile that all four of these
-        # use RELIABLE + TRANSIENT_LOCAL + KEEP_LAST(1) -- cmd_vel_gate.py's
-        # /gate/state and teleop_sequence.py's /teleop_sequence/phase are
-        # each published ONCE at startup (plus on real state changes only,
-        # no periodic republish), so a volatile subscriber joining after
-        # that single publish would hang exactly like /map did.
-        # experiment_recorder.py's /experiment_recorder/status republishes
-        # every ~1s so a volatile subscriber usually still catches a live
-        # sample in practice, but the QoS mismatch is real and fixed for
-        # correctness rather than relying on that timing. Nav2's own
-        # /<action>/_action/status topics use this exact QoS by ROS 2
-        # convention (rclpy.qos.qos_profile_action_status_default,
-        # confirmed against this installed ROS Jazzy) -- under the old
-        # volatile subscription, no_residual_nav2_goal never received
-        # anything and trivially passed every time (node.nav2_goal_active
-        # stayed None, which the check treats as "no goal"), silently
-        # never verifying what it claims to check.
+        # Topics whose last message is kept for late subscribers. The gate and
+        # teleop_sequence publish only at startup and when something changes,
+        # so the default settings could miss them. Nav2's goal status topics
+        # work the same way: without these settings the check for leftover
+        # goals would receive nothing and always pass.
         self.create_subscription(Bool, '/gate/state', self._gate_cb, LATCHED_STATUS_QOS)
         self.create_subscription(String, '/experiment_recorder/status', self._recorder_cb,
                                   LATCHED_STATUS_QOS)
@@ -275,51 +218,30 @@ class _Probe(Node):
         self.create_subscription(GoalStatusArray, '/navigate_to_pose/_action/status',
                                   self._nav2_status_cb, LATCHED_STATUS_QOS)
 
-        # Contact sensor: NOT latched, default QoS. This gz-sim Harmonic
-        # contact sensor is EVENT-DRIVEN -- it emits a Contacts message only on
-        # an actual physical contact, NOT a periodic empty heartbeat
-        # (runtime-proven: 10 s of gz-side and ROS-side observation of an
-        # untouched spawned rock produced nothing). readiness therefore no
-        # longer uses rock_contact_msg_count to prove the rock spawned -- see
-        # _gz_model_present + count_publishers below. This subscription is
-        # retained only as a diagnostic: if a Contacts message DOES arrive
-        # during the readiness window something is already touching the rock,
-        # which for a fresh spawn would itself be unexpected.
+        # Contact sensor on the rocks. It sends a message only when something
+        # touches a rock, so silence says nothing about whether the rock is
+        # there. The count is kept for diagnosis: a contact before the trial
+        # starts would mean that something is wrong.
         if _HAVE_CONTACTS:
             for _rock in ROCKS:
                 self.create_subscription(Contacts, _rock['contact_topic'],
                                           self._contact_cb, 10)
 
-        # /amcl_pose, --experiment only (nav2_amcl is only launched in that
-        # mode). Uses LATCHED_STATUS_QOS (RELIABLE + TRANSIENT_LOCAL +
-        # KEEP_LAST depth 1). An earlier revision guessed VOLATILE here because
-        # the QoS could not be extracted from the installed nav2_amcl binary
-        # offline; a live `ros2 topic echo /amcl_pose --once` has since
-        # CONFIRMED nav2_amcl publishes this topic RELIABLE + TRANSIENT_LOCAL
-        # and that a direct read returns the correct spawn pose (x=-9.5,
-        # y=-10.0, yaw~+1.5708) immediately. A VOLATILE subscriber joining
-        # after AMCL's periodic publish -- which is exactly what this readiness
-        # gate is, connecting seconds into the launch -- would then wait on the
-        # next publish and, on a run where AMCL had already settled and gone
-        # quiet, could miss it entirely: the same late-joiner failure mode this
-        # file's /map bug had. TRANSIENT_LOCAL delivers AMCL's last published
-        # pose to this subscriber on connect. The readiness gate does not rely
-        # on that cached pose being current, though: it explicitly forces a
-        # fresh one via /request_nomotion_update (see _amcl_request_fresh_pose)
-        # and only accepts a pose stamped after the request.
+        # AMCL's estimate of the robot's position (experiment mode only). AMCL
+        # keeps its last message for late subscribers, so an estimate arrives
+        # as soon as this node connects. That one may be old, so the check asks
+        # for a new estimate and accepts only a position newer than the request
+        # (see _amcl_request_fresh_pose).
         self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose',
                                   self._amcl_pose_cb, LATCHED_STATUS_QOS)
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.bt_state_client = self.create_client(GetState, '/bt_navigator/get_state')
-        # Only ever queried when --experiment (AMCL is only launched in that
-        # mode) -- see amcl_active() below.
+        # Used only with --experiment, because AMCL is not started otherwise.
         self.amcl_state_client = self.create_client(GetState, '/amcl/get_state')
-        # AMCL's no-motion update trigger. std_srvs/srv/Empty. Runtime proved a
-        # stationary AMCL stops republishing /amcl_pose, so the readiness gate
-        # calls this to force a fresh, current-stamped estimate rather than
-        # waiting passively for one that never comes. --experiment only.
+        # Service that asks AMCL for a new estimate. AMCL stops publishing
+        # while the robot is still, so the check has to ask.
         self.nomotion_client = self.create_client(Empty, ec.AMCL_NOMOTION_SERVICE)
 
     def _clock_cb(self, msg):
@@ -374,10 +296,10 @@ class _Probe(Node):
         return (t.transform.translation.x, t.transform.translation.y)
 
     def map_to_odom_present(self):
-        """True iff SOME map->odom transform currently exists in the TF tree --
-        deliberately does not distinguish AMCL's from a static one;
-        no_competing_static_map_to_odom (below) is the check that confirms it
-        can only be AMCL's in experiment mode."""
+        """True if anything provides the map-to-odometry transform. It does not
+        say whether AMCL or a fixed transform is the source;
+        no_competing_static_map_to_odom checks that.
+        """
         try:
             self.tf_buffer.lookup_transform('map', 'odom', rclpy.time.Time())
             return True
@@ -388,9 +310,9 @@ class _Probe(Node):
         return name in self.get_node_names()
 
     def cmd_vel_teleop_publisher_nodes(self):
-        """Names of the nodes publishing /cmd_vel_teleop, via the rclpy graph endpoint
-        API. Returns a sorted list, or None if the API is unavailable on this
-        distro (caller then falls back to a bare count)."""
+        """Sorted names of the nodes that publish /cmd_vel_teleop, or None if
+        this ROS version cannot list them.
+        """
         try:
             infos = self.get_publishers_info_by_topic('/cmd_vel_teleop')
         except Exception:
@@ -401,8 +323,9 @@ class _Probe(Node):
             return None
 
     def teleop_authority_ok(self):
-        """True iff exactly one publisher on /cmd_vel_teleop AND, when node
-        names resolve, that publisher is 'teleop_sequence'."""
+        """True if /cmd_vel_teleop has exactly one publisher and, when its name
+        can be read, that publisher is teleop_sequence.
+        """
         nodes = self.cmd_vel_teleop_publisher_nodes()
         if nodes is None:
             return self.count_publishers('/cmd_vel_teleop') == 1
@@ -424,9 +347,7 @@ class _Probe(Node):
         return self._lifecycle_active(self.bt_state_client)
 
     def amcl_active(self):
-        """Only meaningful (and only ever queried) in --experiment mode, where
-        navigation.launch.py actually brings amcl up as a managed
-        LifecycleNode."""
+        """True if AMCL is running and active. Used only in experiment mode."""
         return self._lifecycle_active(self.amcl_state_client)
 
 
@@ -443,25 +364,23 @@ def _spin_until(node, predicate, timeout_s):
 
 
 def _spin_for(node, duration_s):
-    """Spins without a success predicate -- used for the rock-ABSENCE check,
-    which needs to observe a window of silence, not race to the first True."""
+    """Receive messages for a fixed time. Used when checking that something is
+    absent.
+    """
     deadline = time.time() + duration_s
     while time.time() < deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
 
 
 def _spin_until_gz_model(node, model_name, want, timeout_s):
-    """Poll `gz model --list` (via _gz_model_present) at ~1 Hz while keeping the node
-    spun, up to timeout_s (>= 1 s). The subprocess is NOT called from a 10 Hz
-    spin predicate.
-      want=True  -> return True as soon as the model is listed; False on
-                    timeout (including when the `gz` CLI is unavailable --
-                    Condition B fails closed).
-      want=False -> return True as soon as the model is confirmed NOT listed
-                    (gz ran and did not list it) OR the `gz` CLI is
-                    unavailable (fall back to the caller's ROS-side
-                    evidence); False only if gz keeps listing it until
-                    timeout.
+    """Check about once a second whether Gazebo lists the model, for up to
+    timeout_s, while still receiving ROS messages.
+
+    want=True: returns True once the model is listed. Returns False on timeout,
+    or if `gz` cannot be run.
+    want=False: returns True once the model is not listed, or if `gz` cannot be
+    run (the ROS checks then decide). Returns False if the model is still
+    listed at the timeout.
     """
     deadline = time.time() + max(timeout_s, 1.0)
     last_poll = 0.0
@@ -479,22 +398,19 @@ def _spin_until_gz_model(node, model_name, want, timeout_s):
 
 
 def _amcl_request_fresh_pose(node):
-    """Positively obtain a fresh AMCL estimate instead of passively waiting for one. A
-    stationary AMCL stops republishing /amcl_pose, so:
-      1. wait (bounded) for the /request_nomotion_update service,
-      2. record the current sim time as the reference,
-      3. discard any cached /amcl_pose so only a genuinely new one counts,
-      4. call the service (std_srvs/srv/Empty),
-      5. wait (bounded) for an /amcl_pose whose header stamp is newer than
-         the reference time.
-    Returns a dict of three booleans (always all three keys present, so the
-    overall report ordering / count is stable):
-      amcl_nomotion_service_available -> False => amcl_nomotion_service_unavailable
-      amcl_nomotion_update_ok         -> False => amcl_nomotion_update_failed
-      amcl_fresh_pose_received        -> False => amcl_fresh_update_timeout
-    On success node.amcl_pose_xy / node.amcl_pose_yaw hold the REFRESHED
-    pose, which initial_pose_position_ok / initial_pose_heading_ok then
-    check."""
+    """Ask AMCL for a new position estimate and wait for it.
+
+    Steps: wait for the service, note the simulation time, discard any earlier
+    estimate, call the service, then wait for a position with a later
+    timestamp.
+
+    Returns three results, always with the same keys:
+    - amcl_nomotion_service_available
+    - amcl_nomotion_update_ok
+    - amcl_fresh_pose_received
+    On success node.amcl_pose_xy and node.amcl_pose_yaw hold the new estimate,
+    which the position and heading checks then use.
+    """
     r = {
         'amcl_nomotion_service_available': False,
         'amcl_nomotion_update_ok': False,
@@ -508,10 +424,8 @@ def _amcl_request_fresh_pose(node):
         return r
     r['amcl_nomotion_service_available'] = True
 
-    # Reference time captured immediately before the request. clock_advancing
-    # is checked earlier in wait_for_ready, so _last_clock is populated here;
-    # fall back to 0.0 defensively so a missing clock cannot mask a stale
-    # pose as "newer".
+    # Simulation time just before the request. The clock check has already
+    # passed by now; 0.0 is only a fallback.
     ref_t = node._last_clock if node._last_clock is not None else 0.0
     node.amcl_pose_header_t = None
     node.amcl_pose_xy = None
@@ -534,16 +448,16 @@ def _amcl_request_fresh_pose(node):
 
 
 def _recorder_healthy(status_text):
-    """Parses the persistent structured status line ('file_open=true
-    path=... rows_written=N healthy=true'), not the old one-shot
-    'file_open:<path>' string a heartbeat used to overwrite."""
+    """Read the recorder's status line, for example 'file_open=true path=...
+    rows_written=N healthy=true'.
+    """
     if status_text is None:
         return False
     return 'file_open=true' in status_text and 'healthy=true' in status_text
 
 
 def _recorder_status_path(status_text):
-    """Extracts the 'path=' value from the status line, or None."""
+    """Return the path in the recorder's status line, or None."""
     if status_text is None:
         return None
     for tok in status_text.split():
@@ -555,38 +469,34 @@ def _recorder_status_path(status_text):
 def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
                     expect_rock=None, expected_event_csv_path=None,
                     timeout_s: float = CHECK_TIMEOUT_DEFAULT):
-    """expect_rock: True (Condition B — rock must be confirmed present), False
-    (Condition A/C — rock must be confirmed absent), or None (no rock check,
-    e.g. calling this outside the experiment context at all).
-    expected_event_csv_path: if given, the recorder's reported status path must
-    match EXACTLY — a mismatch (e.g. the recorder still running with a stale
-    path from a previous attempt that failed to tear down) reports
-    recorder_path_mismatch rather than silently passing recorder_file_open.
-    Returns (ok, report). Initialises/shuts down rclpy itself if not already
-    running, so this is safe to call standalone or import."""
+    """Run all the readiness checks and return (ok, report).
+
+    expect_rock: True if both rocks must be present (Condition B), False if
+    both must be absent (A and C), None to skip the check.
+    expected_event_csv_path: the file the recorder should be writing to. Any
+    other path fails, because it means a recorder from an earlier attempt is
+    still running.
+
+    ROS is started and stopped here if it is not already running, so this can
+    be called from another script or used on its own.
+    """
     owns_rclpy = not rclpy.ok()
     if owns_rclpy:
         rclpy.init()
 
     node = _Probe()
     report = {}
-    n_checks = (12 + (16 if experiment else 0) +  # base 12; +3 localisation
-                                                   # authority (amcl_active,
-                                                   # map_to_odom_transform_present,
-                                                   # no_competing_static_map_to_odom)
-                                                   # +5 localisation REFRESH/
-                                                   # CORRECTNESS (amcl_nomotion_service_available,
-                                                   # amcl_nomotion_update_ok,
-                                                   # amcl_fresh_pose_received,
-                                                   # initial_pose_position_ok,
-                                                   # initial_pose_heading_ok),
-                                                   # +4 gate/recorder, +4 topic-presence
+    # Number of checks, used to divide the total time between them:
+    #   12 always
+    #   16 in experiment mode: 3 for the source of the map-to-odometry
+    #      transform, 5 for AMCL's estimate, 4 for the gate and recorder,
+    #      4 for topics
+    #    1 for the recorder's file path
+    #    4 for the scripted drive and its topic
+    #    2 per rock in Condition B, or 1 in total in A and C
+    n_checks = (12 + (16 if experiment else 0) +
                 (1 if experiment and expected_event_csv_path is not None else 0) +
-                # teleop_sequence_up, teleop_sequence_idle,
-                # keyboard_teleop_absent, teleop_exclusive_publisher
                 (4 if experiment and scripted_teleop else 0) +
-                # 2 rocks x 2 keys each for Condition B; still 1 combined
-                # absence key for A/C.
                 ((2 * len(ROCKS)) if experiment and expect_rock
                  else (1 if experiment and expect_rock is False else 0)))
     per_check = timeout_s / max(n_checks, 1)
@@ -615,10 +525,8 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
         return node.nav2_goal_active is None or node.nav2_goal_active is False
     report['no_residual_nav2_goal'] = _spin_until(node, _no_residual_goal, per_check)
 
-    # FAIL CLOSED. If the expected fingerprint cannot be computed
-    # (YAML/PGM/PIL/PyYAML unavailable or unreadable), that is now its own
-    # reported failure (map_fingerprint_available) and correct_map_loaded is
-    # FORCED to fail rather than silently degrading to a dimensions-only check.
+    # If the map files cannot be read, both map checks fail. Comparing only the
+    # size of the map would not prove that it is the right one.
     expected_fp = _expected_map_fingerprint()
     report['map_fingerprint_available'] = expected_fp is not None
 
@@ -639,28 +547,18 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
         _spin_until(node, _map_ok, per_check) if expected_fp is not None else False)
 
     if experiment:
-        # Experiment mode localises with AMCL, not a static map->odom transform
-        # (navigation.launch.py). Do not allow a trial to start merely because
-        # SOME map->odom transform exists (map_to_odom_transform_present alone
-        # would pass just as happily for a leftover static one) -- amcl_active
-        # and no_competing_static_map_to_odom together are what actually prove
-        # AMCL, and only AMCL, is the map->odom authority right now.
+        # In experiment mode AMCL must be the only source of the
+        # map-to-odometry transform. A fixed transform left over from another
+        # launch would also make map_to_odom_transform_present pass, so all
+        # three checks are needed.
         report['amcl_active'] = _spin_until(node, node.amcl_active, per_check)
         report['map_to_odom_transform_present'] = _spin_until(
             node, node.map_to_odom_present, per_check)
         report['no_competing_static_map_to_odom'] = _spin_until(
             node, lambda: not node.node_up('map_to_odom'), per_check)
 
-        # The three checks above prove AMCL is active and SOME map->odom
-        # transform exists; they do NOT prove AMCL has actually localised. A
-        # passive "/amcl_pose is younger than 2 s" test was tried and
-        # runtime-proven wrong -- a STATIONARY AMCL stops republishing
-        # /amcl_pose, so that test can never pass for a robot that has not
-        # moved since spawn. Instead, now that amcl_active / scan_publishing /
-        # clock_advancing have all passed, explicitly ask AMCL for a fresh
-        # estimate via /request_nomotion_update and wait for a pose stamped
-        # AFTER the request. That refreshed pose -- not any cached one -- is
-        # what the position/heading checks below then validate.
+        # AMCL being active does not mean that it has found the robot. Ask for
+        # a new estimate, then check its position and heading.
         report.update(_amcl_request_fresh_pose(node))
 
         def _initial_pose_position_ok():
@@ -691,9 +589,8 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
                 return _recorder_status_path(node.recorder_status) == expected_event_csv_path
             report['recorder_path_matches'] = _spin_until(node, _path_matches, per_check)
 
-        # Required-stream readiness -- topic advertisement is enough (these
-        # publishers exist as soon as their node is alive, independent of
-        # message flow), not "has already published".
+        # For these topics it is enough that they exist. They appear as soon as
+        # their node is running, before any message is sent.
         report['cmd_vel_topic_present'] = _spin_until(node, lambda: node.topic_advertised('/cmd_vel'), per_check)
         report['cmd_vel_nav_topic_present'] = _spin_until(
             node, lambda: node.topic_advertised('/cmd_vel_nav'), per_check)
@@ -707,15 +604,13 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
                 node, lambda: node.node_up('teleop_sequence'), per_check)
             report['teleop_sequence_idle'] = _spin_until(
                 node, lambda: node.teleop_phase == 'IDLE', per_check)
-            # Explicitly NOT required: /cmd_vel_teleop actively publishing --
-            # the scripted sequence is idle until triggered.
+            # /cmd_vel_teleop is not expected to carry messages yet. The
+            # scripted drive sends commands only once it is triggered.
 
-            # The scripted intervention is only deterministic if teleop_sequence
-            # is the SOLE /cmd_vel_teleop publisher. keyboard_teleop (or a stale
-            # copy from a previous run) publishes a 10 Hz zero stream there and
-            # arbitration_node forwards whichever sample landed last, so its
-            # angular command gets diluted (in a test run: −0.35 rad/s commanded,
-            # ~0.02 rad/s effective).
+            # teleop_sequence must be the only node publishing /cmd_vel_teleop.
+            # keyboard_teleop sends zeros on the same topic ten times a second,
+            # and mixed with the scripted commands they slow the robot's turns
+            # (in one test 0.35 rad/s became about 0.02 rad/s).
             report['keyboard_teleop_absent'] = _spin_until(
                 node, lambda: not node.node_up('keyboard_teleop'), per_check)
             report['teleop_exclusive_publisher'] = _spin_until(
@@ -727,17 +622,12 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
                       'publisher is teleop_sequence)')
 
         if expect_rock is True:
-            # The gz-sim Harmonic contact sensor is EVENT-DRIVEN -- a
-            # correctly-spawned but untouched rock produces ZERO Contacts
-            # messages, so spawn is proven by the entity + sensor-publisher +
-            # bridge chain, NOT by "a Contacts message arrived". Condition B
-            # spawns TWO rocks -- prove BOTH. Per rock <cX> (c1 / c3):
-            #   rock_<cX>_contact_bridge_up  -- its contact_bridge_<cX> NODE
-            #     is up AND its ROS contact topic has a live publisher
-            #     endpoint (count_publishers > 0; a stale topic NAME has 0).
-            #   rock_<cX>_spawn_confirmed    -- its entity is listed by
-            #     `gz model --list` AND its contact topic has a live
-            #     publisher. FAILS CLOSED if the `gz` CLI cannot be run.
+            # Condition B: check both rocks. For each one:
+            # - rock_<cX>_contact_bridge_up: the node that passes contact
+            #   messages from Gazebo to ROS is running and publishing
+            # - rock_<cX>_spawn_confirmed: Gazebo lists the rock and its
+            #   contact topic has a publisher
+            # The check fails if the `gz` command cannot be run.
             for rock in ROCKS:
                 tag = rock['key_tag']
                 topic = rock['contact_topic']
@@ -754,26 +644,12 @@ def wait_for_ready(experiment: bool = False, scripted_teleop: bool = False,
                     node, rock['entity'], want=True, timeout_s=per_check)
                 report[f'rock_{tag}_spawn_confirmed'] = bool(ros_endpoint_ok and gz_present)
         elif expect_rock is False:
-            # Absence proof (RUNTIME CONDITION B READINESS FIX): the earlier
-            # revision required the contact_bridge node absent AND zero
-            # Contacts messages over a settle window. Runtime then proved "zero
-            # messages" is NOT positive absence evidence -- an untouched
-            # PRESENT rock also produces zero messages (the sensor is
-            # event-driven, not a heartbeat). Replaced with:
-            #   (a) the contact_bridge node must NOT be up (gated on
-            #       spawn_rock -- unlike a topic name, a node name is not
-            #       left behind by an earlier run);
-            #   (b) the ROS contact topic must have NO live publisher
-            #       endpoint (count_publishers == 0 -- a stale topic NAME
-            #       has zero publishers, so this rejects the stale-name
-            #       case without depending on names at all);
-            #   (c) where the `gz` CLI is available, the rock entities must be
-            #       absent from Gazebo. `gz` unavailable (None) falls back
-            #       to (a)+(b), which is already strong since a spawned rock
-            #       always brings up its contact_bridge via the same
-            #       spawn_rock gate.
-            # NEITHER rock may be present -- one combined key over both
-            # entities.
+            # Conditions A and C: confirm that neither rock is present. A
+            # silent contact sensor does not prove this, because an untouched
+            # rock is silent too. Instead:
+            # - the contact bridge node must not be running
+            # - the contact topic must have no publisher
+            # - Gazebo must not list the rock (skipped if `gz` cannot be run)
             _spin_for(node, min(per_check, 3.0))
             all_absent = True
             for rock in ROCKS:

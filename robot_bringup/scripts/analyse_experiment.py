@@ -47,17 +47,17 @@ import math
 import os
 from collections import defaultdict
 
-THETA_CMD = 0.01               # commanded-value "zero" threshold 
-THETA_LIN_STOPPED = 0.02       # m/s — provisional pending pilot P1
-THETA_ANG_STOPPED = 0.05       # rad/s — provisional pending pilot P1
+THETA_CMD = 0.01  # commands below this count as zero
+THETA_LIN_STOPPED = 0.02  # m/s
+THETA_ANG_STOPPED = 0.05  # rad/s
 THETA_LIN_MOVING = 0.03        # m/s
 THETA_ANG_MOVING = 0.06        # rad/s
 STOP_DEBOUNCE_SAMPLES = 4
-DEADMAN_TIMEOUT_FLOOR_S = 0.45   # below this, a stop cannot be the 0.5s AUTO_TIMEOUT branch
+DEADMAN_TIMEOUT_FLOOR_S = 0.45  # a stop earlier than this cannot come from the 0.5 s timeout
 ROBOT_COLLISION_KEYWORDS = ('turtlebot3', 'waffle', 'base_footprint', 'base_link', 'base_scan', 'wheel')
 
 
-# ── Raw-CSV plumbing ────────────────────────────────────────────────────
+# Reading the recording
 def load_events(csv_path):
     rows = []
     with open(csv_path, newline='') as f:
@@ -70,9 +70,10 @@ def load_events(csv_path):
 
 
 def group_by_sample(rows, topic):
-    """topic's rows -> [{'sim_t':.., 'sample_id':.., field:value, ...}, ...],
-    time-ordered, one dict per sample_id (atomicity — every row sharing a
-    sample_id came from the same source message)."""
+    """Group a topic's rows by sample_id. Rows with the same sample_id came
+    from one message, so each group becomes one dictionary. The result is in
+    time order.
+    """
     by_id = {}
     for r in rows:
         if r['topic'] != topic:
@@ -93,9 +94,9 @@ def events(rows, topic, value_prefix=None, field=None):
 
 
 def parse_kv(text, key):
-    """Pulls 'key=value' out of a space-separated /experiment/event value
-    string, e.g. 'intervention_trigger distance=1.234 ...' -> '1.234'.
-    Only correct for single-token (no-space) values."""
+    """Get one value from an event string: 'intervention_trigger distance=1.234
+    ...' gives '1.234' for key 'distance'. For values without spaces only.
+    """
     for tok in text.split():
         if tok.startswith(key + '='):
             return tok.split('=', 1)[1]
@@ -103,11 +104,9 @@ def parse_kv(text, key):
 
 
 def parse_kv_to_end(text, key):
-    """Like parse_kv, but for a field whose value is the REST OF THE STRING
-    and may itself contain spaces/commas/parens (e.g. run_experiment.py's
-    'teleop_done result=done timeout (fallback timeouts: X,Y)' — the value
-    is everything after 'result=', not just the first token). parse_kv would
-    silently truncate this to 'done'."""
+    """Like parse_kv, but returns everything after 'key='. Use it for a last
+    value that contains spaces, such as the result in a teleop_done event.
+    """
     marker = key + '='
     idx = text.find(marker)
     if idx == -1:
@@ -116,9 +115,10 @@ def parse_kv_to_end(text, key):
 
 
 def nearest_pose(pose_samples, t):
-    """pose_samples: group_by_sample(rows, '/pose_map') output. Returns the
-    (x, y) of the sample nearest in time to t (first at-or-after t if one
-    exists, else the last sample before t)."""
+    """(x, y) of the first position sample at or after time t, or the last one
+    before t if there is none. pose_samples comes from group_by_sample(rows,
+    '/pose_map').
+    """
     if not pose_samples:
         return None
     after = [d for d in pose_samples if d['sim_t'] >= t]
@@ -129,8 +129,9 @@ def nearest_pose(pose_samples, t):
 
 
 def debounced_stop_time(odom_samples, t0, debounce=STOP_DEBOUNCE_SAMPLES):
-    """First sim_t at/after t0 where BOTH |lin_x| and |ang_z| stay under
-    their stopped thresholds for `debounce` consecutive /odom samples."""
+    """Time of the first reading, at or after t0, from which the robot stays
+    below both stopped limits for `debounce` readings in a row.
+    """
     run = 0
     for i, d in enumerate(odom_samples):
         if d['sim_t'] < t0 or 'lin_x' not in d or 'ang_z' not in d:
@@ -146,8 +147,9 @@ def debounced_stop_time(odom_samples, t0, debounce=STOP_DEBOUNCE_SAMPLES):
 
 
 def speed_just_before(odom_samples, t0):
-    """Last /odom sample strictly before t0 -- 'was the robot moving right
-    before the event'."""
+    """Last odometry reading before t0. Shows whether the robot was moving just
+    before an event.
+    """
     before = [d for d in odom_samples if d['sim_t'] < t0 and 'lin_x' in d and 'ang_z' in d]
     if not before:
         return None
@@ -192,11 +194,10 @@ def any_twist_after(twist_samples, t0):
 
 
 def first_mode_value(mode_samples, value, after_t=0.0):
-    """First raw /mode (or /current_mode) sample equal to `value`, strictly
-    after after_t. Using the RAW TOPIC trace (not a derived /experiment/event
-    line) as the authoritative timestamp, per the second independent
-    review — an event that says "I sent it" is not the same evidence as the
-    topic actually carrying it."""
+    """Time of the first message after after_t in which /mode or /current_mode
+    has this value. The topic itself is used because an event only shows that
+    the script meant to send it.
+    """
     for d in mode_samples:
         if d['sim_t'] > after_t and d.get('data') == value:
             return d['sim_t']
@@ -208,15 +209,18 @@ def is_nonzero(d, theta=THETA_CMD):
 
 
 def return_to_autonomy(wrows, odom, cmd_vel, t_auto_request):
-    """Timing of the hand-back, from the 'auto' request to new motion.
+    """Timing of the hand-back, from the 'auto' request until the robot moves
+    again.
 
-    The robot is still finishing its last manual turn when autonomy is
-    requested, so motion counts only after the robot has come to rest, and a
-    velocity command counts only after the new goal has been sent. Without
-    those two conditions the old manual turn is mistaken for the restart
-    (which gave about 0.09 s instead of 1.10 s).
+    When autonomy is requested, the robot is still finishing its last manual
+    turn. Movement is therefore counted only after the robot has come to rest,
+    and a velocity command only after the new goal has been sent. Otherwise the
+    end of the manual turn looks like the restart (about 0.09 s instead of 1.10
+    s).
 
-    Returns a dict; a metric is left out if its evidence is missing."""
+    Returns a dictionary. A value is left out if the recording does not support
+    it.
+    """
     out = {}
     t_goal = next((e['sim_t'] for e in events(wrows, '/experiment/event',
                                               value_prefix='waypoint_start')
@@ -237,10 +241,14 @@ def return_to_autonomy(wrows, odom, cmd_vel, t_auto_request):
 
 
 def late_autonomous_commands(wrows, t_manual_request, t_auto_request):
-    """(issued, forwarded): non-zero autonomous commands issued after the
-    manual request, and non-zero commands sent to the robot before the manual
-    source issued its own first non-zero command (these could only have come
-    from the autonomous source)."""
+    """Return (issued, forwarded).
+
+    issued: non-zero autonomous commands sent after manual control was
+    requested.
+    forwarded: non-zero commands that reached the robot before the manual
+    source had sent one of its own, so they must have come from the autonomous
+    source.
+    """
     def nonzero_times(topic):
         return [d['sim_t'] for d in group_by_sample(wrows, topic)
                 if t_manual_request < d['sim_t'] < t_auto_request
@@ -262,19 +270,17 @@ def nearest_sample_at_or_after(samples, t):
 
 
 def auto_retention_proven(mode_requests, current_mode_samples, t_start, t_end):
-    """Positive-evidence AUTO-retention check. /current_mode is only ~1 Hz -- a window
-    with zero samples in it must NEVER be treated as proof of anything (the old
-    mode_holds_between() vacuously returned True on an empty window). Returns
-    True only when ALL of the following hold; 'unknown' (never silently True)
-    if there is not enough positive evidence:
+    """Check that the robot stayed in AUTO from t_start to t_end.
 
-      A. the nearest /current_mode sample AT OR BEFORE t_start is 'auto'
-         (positive evidence AUTO was actually in effect at/just before the
-         window opened -- not merely "nothing said otherwise")
-      B. no raw /mode REQUEST for a non-auto mode lands in (t_start, t_end]
-      C. no /current_mode SAMPLE within (t_start, t_end] contradicts auto
-      D. the nearest /current_mode sample AT OR AFTER t_end (if any) is
-         also consistent with auto
+    /current_mode arrives only about once a second, so a short window may
+    contain no sample at all, and that proves nothing. The result is True only
+    if:
+
+    - the last sample at or before t_start is 'auto'
+    - no other mode was requested during the window
+    - no sample in the window shows another mode
+    - the next sample at or after t_end, if there is one, is also 'auto'
+    Returns 'unknown' if there is not enough evidence.
     """
     before = nearest_sample_at_or_before(current_mode_samples, t_start)
     if before is None or before.get('data') != 'auto':
@@ -305,18 +311,9 @@ def trial_condition_and_outcome(rows):
         outcome = parse_kv(end[-1]['value'], 'outcome')
         reason = parse_kv(end[-1]['value'], 'reason') or ''
     if condition is None and end:
-        # Explicit, diagnostic fallback. trial_start is a one-shot
-        # /experiment/event message; before the recorder-discovery handshake in
-        # run_experiment.py it could be lost to a DDS startup race, leaving a
-        # trace with trial_end but no trial_start (this function returned
-        # condition=None -> UNKNOWN, no metrics). trial_end is emitted from
-        # run_experiment.py's finally: block, carries the SAME condition=
-        # field, and is published seconds later with discovery long complete,
-        # so it is a sound secondary source for the CONDITION LABEL ONLY. This
-        # is NOT inference from the filename -- it is the same authoritative
-        # field read from a sibling event on the same topic -- and
-        # condition_source flags it loudly ('trial_end_fallback') rather than
-        # applying it silently.
+        # trial_start can be missing if the recorder connected late. trial_end
+        # carries the same condition label, so it is used instead, and
+        # condition_source records that this was done.
         condition = parse_kv(end[-1]['value'], 'condition')
         if condition is not None:
             condition_source = 'trial_end_fallback'
@@ -329,15 +326,14 @@ def waypoint_events(rows):
     return starts, ends
 
 
-# The two Condition B rocks' recorder CSV 'topic' labels -- must match
-# experiment_common.INTERVENTIONS[*] ['contact_log_topic'] (this offline script
-# has no ROS/ec import).
+# CSV labels of the two rocks. They must match contact_log_topic in
+# experiment_common.INTERVENTIONS, which this script does not import.
 CONTACT_LOG_TOPICS = [('B1', '/contact/obstacle_rock_c1'),
                        ('B2', '/contact/obstacle_rock_c3')]
 
 
 def _waypoint_succeeded(rows, label):
-    """True iff a `waypoint_end <label> status=SUCCEEDED` event exists."""
+    """True if the waypoint was reached."""
     for e in events(rows, '/experiment/event', value_prefix=f'waypoint_end {label} '):
         if 'status=SUCCEEDED' in e['value']:
             return True
@@ -345,10 +341,10 @@ def _waypoint_succeeded(rows, label):
 
 
 def _home_result(rows):
-    """(rth_completed, home_position_ok). Mission success for A/B is not declared
-    until RTH -- the final `home` waypoint SUCCEEDED and the `home_reached`
-    event's position error is within tolerance. Either is 'unknown' if its
-    evidence is absent."""
+    """Return (rth_completed, home_position_ok): whether the last waypoint was
+    reached, and whether the robot ended close enough to its starting point.
+    Either one is 'unknown' if the recording does not show it.
+    """
     rth_completed = _waypoint_succeeded(rows, 'home')
     hr = events(rows, '/experiment/event', value_prefix='home_reached')
     if not hr:
@@ -366,7 +362,7 @@ def _home_result(rows):
     return rth_completed, False
 
 
-# ── Condition A ──────────────────────────────────────────────────────────
+# Condition A
 def analyse_condition_a(rows, result):
     starts, ends = waypoint_events(rows)
     n_succ = sum(1 for e in ends if 'status=SUCCEEDED' in e['value'])
@@ -374,7 +370,7 @@ def analyse_condition_a(rows, result):
     result['waypoint_total_count'] = len(ends)
     if starts and ends:
         result['mission_completion_time_s'] = round(ends[-1]['sim_t'] - starts[0]['sim_t'], 4)
-    # Full four-corridor scout + RTH.
+    # All four corridors and the return home.
     result['c4_completed'] = _waypoint_succeeded(rows, 'corridor4_south_finish')
     rth_completed, home_ok = _home_result(rows)
     result['rth_completed'] = rth_completed
@@ -383,8 +379,8 @@ def analyse_condition_a(rows, result):
     has_ext_markers = (result['c4_completed'] or rth_completed
                        or events(rows, '/experiment/event', value_prefix='home_reached'))
     if not has_ext_markers:
-        # Older trace without Corridor 4 or return-home events: fall back
-        # to the runner verdict rather than failing it for missing evidence.
+        # Older recordings have no Corridor 4 or return-home events. Use the
+        # result given by the run instead.
         result['mission_success'] = bool(runner_ok)
         result['note'] = 'older route trace: no C4/RTH markers -- mission_success from runner outcome only'
     else:
@@ -392,12 +388,12 @@ def analyse_condition_a(rows, result):
                                          and rth_completed and home_ok is True)
 
 
-# ── Condition B ──────────────────────────────────────────────────────────
+# Condition B
 def _intervention_windows(rows):
-    """[(iv_id, t_start, t_end), ...] from the intervention_start events
-    run_experiment.py brackets each cycle with. Window k ends where window
-    k+1 begins (last window is open-ended) -- every mode/teleop/waypoint
-    event inside a window is attributed to that intervention instance."""
+    """Return [(id, start, end), ...] for the takeovers. Each window runs from
+    its intervention_start event to the next one, and the last has no end.
+    Events are assigned to B1 or B2 by the window they fall in.
+    """
     starts = events(rows, '/experiment/event', value_prefix='intervention_start')
     out = []
     for i, e in enumerate(starts):
@@ -408,8 +404,7 @@ def _intervention_windows(rows):
 
 
 def _analyse_one_intervention(rows, t0, t1, out):
-    """The per-instance timing metrics (see the module docstring),
-    computed over the [t0, t1) window of one intervention instance."""
+    """Timing of one takeover, between t0 and t1. See the top of this file."""
     wrows = [r for r in rows if t0 <= r['sim_t'] < t1]
     odom = group_by_sample(wrows, '/odom')
     pose_map = group_by_sample(wrows, '/pose_map')
@@ -476,7 +471,7 @@ def analyse_condition_b(rows, result):
         for k, v in sub.items():
             result[f'{iv_id.lower()}_{k}'] = v
 
-    # Per-rock sensor availability + collision.
+    # Contact sensor and collision result for each rock.
     analyse_collision(rows, result)
 
     starts, ends = waypoint_events(rows)
@@ -487,11 +482,10 @@ def analyse_condition_b(rows, result):
     result['rth_completed'] = rth_completed
     result['home_position_ok'] = home_ok
 
-    # Condition B SCIENTIFIC success requires ALL of -- BOTH interventions
-    # succeeded, BOTH collision sensors were available, the robot hit NEITHER
-    # rock, C4 was scouted, RTH completed, and the robot ended near HOME. A
-    # run_experiment outcome=SUCCESS does not by itself mean scientific success
-    # here.
+    # A Condition B trial passes only if both takeovers succeeded, both contact
+    # sensors were working, neither rock was touched, Corridor 4 was driven,
+    # and the robot returned to its starting point. A run that finished
+    # normally can still fail here.
     runner_ok = (result.get('outcome') == 'SUCCESS')
     expected_ivs = ('B1', 'B2')
     both_iv_ok = (len(windows) >= 2
@@ -507,7 +501,7 @@ def analyse_condition_b(rows, result):
         result['scientific_failure_reason'] = 'robot_rock_collision'
     elif not both_iv_ok:
         result['mission_success'] = False
-        # attribute to the first failing instance for a finer bucket
+        # Use the first takeover that failed.
         bad = next((i for i in expected_ivs
                     if per.get(i, {}).get('intervention_success') is not True), None)
         raw = (per.get(bad, {}).get('intervention_reason') if bad else None) or (result.get('reason') or '')
@@ -525,11 +519,10 @@ def analyse_condition_b(rows, result):
 
 
 def classify_condition_b_failure(reason, teleop_done_result):
-    """Maps a run_experiment.py FAIL reason (or the teleop_sequence result,
-    for finer detail) onto the stable trials_index.csv vocabulary. Never discards the raw reason -- it stays in `reason` /
-    `*_intervention_reason` / `*_teleop_done_result` as separate fields; this
-    is only the coarse, stable bucket. Tolerate a 'B1_'/'B2_' instance prefix
-    and the RTH failure family."""
+    """Map a detailed failure reason to one of the standard names used in the
+    trial index. The detailed reason is kept in its own column. A 'B1_' or
+    'B2_' prefix is allowed.
+    """
     for pfx in ('B1_', 'B2_'):
         if reason.startswith(pfx):
             reason = reason[len(pfx):]
@@ -559,8 +552,9 @@ def _safe_int(text, default=0):
 
 
 def _collision_from_pairs(pairs_rows):
-    """(robot_hit_rock: bool, n_pairs_total: int) from '/contact/*' pairs
-    rows. A pair is 'name1~name2'; a message may carry several joined by ';'."""
+    """Return (robot_hit_rock, number_of_pairs) from the contact rows. A pair
+    looks like 'name1~name2', and one message may hold several, joined by ';'.
+    """
     hit = False
     n = 0
     for r in pairs_rows:
@@ -571,7 +565,7 @@ def _collision_from_pairs(pairs_rows):
             n += 1
             a, b = names[0].strip().lower(), names[1].strip().lower()
             if 'obstacle_rock' not in a and 'obstacle_rock' not in b:
-                continue  # e.g. rock~ground -- not a robot collision
+                continue  # for example the rock resting on the ground
             other = b if 'obstacle_rock' in a else a
             if any(k in other for k in ROBOT_COLLISION_KEYWORDS):
                 hit = True
@@ -579,11 +573,11 @@ def _collision_from_pairs(pairs_rows):
 
 
 def analyse_collision(rows, result):
-    """Two rocks. Per instance collision_sensor_available_B{1,2} /
-    robot_rock_collision_B{1,2}, plus aggregates: the sensor aggregate is True
-    only if BOTH chains were up; the collision aggregate is True if EITHER rock
-    was hit (a Condition B trial fails its collision-free criterion on a hit to
-    EITHER)."""
+    """Check both rocks for contact. Results are given for B1 and B2 separately
+    and for the whole trial. The trial's sensor result is True only if both
+    sensors were working, and its collision result is True if either rock was
+    touched.
+    """
     avails, collisions = [], []
     for iv_id, topic in CONTACT_LOG_TOPICS:
         crows = events(rows, topic)
@@ -592,7 +586,7 @@ def analyse_collision(rows, result):
         if chain_rows:
             avail = any(_safe_int(r['value']) >= 1 for r in chain_rows)
         elif crows:
-            avail = True          # legacy trace: any contact row implies the chain was up
+            avail = True  # older recordings: any contact row means the sensor worked
         else:
             avail = 'unknown'
         result[f'collision_sensor_available_{iv_id}'] = avail
@@ -613,11 +607,11 @@ def analyse_collision(rows, result):
         else ('unknown' if any(c == 'unknown' for c in collisions) else False))
 
 
-# ── Condition C ──────────────────────────────────────────────────────────
+# Condition C
 def analyse_condition_c(rows, result):
     odom = group_by_sample(rows, '/odom')
     pose_map = group_by_sample(rows, '/pose_map')
-    cmd_vel = group_by_sample(rows, '/cmd_vel')               # FINAL output
+    cmd_vel = group_by_sample(rows, '/cmd_vel')  # sent to the robot
     cmd_vel_auto = group_by_sample(rows, '/cmd_vel_auto')
     current_mode = group_by_sample(rows, '/current_mode')
 
@@ -626,7 +620,7 @@ def analyse_condition_c(rows, result):
     warn = [r for r in events(rows, '/rosout', field='arbitration_node')
             if 'No /cmd_vel_auto received' in r['value']]
 
-    chain_ok = []      # list of (criterion, bool_or_'unknown')
+    chain_ok = []  # list of (check, True, False or 'unknown')
     fail_reasons = []
 
     if requested:
@@ -639,13 +633,13 @@ def analyse_condition_c(rows, result):
     t_confirmed = confirmed[0]['sim_t']
     result['t_gate_close_confirmed_s'] = round(t_confirmed, 4)
 
-    # t_loss = timestamp of the LAST /cmd_vel_auto message BEFORE confirmed
-    # closure (from the raw topic trace), not the confirmation event's own
-    # timestamp.
+    # Time of the last autonomous command before the gate closed. It is taken
+    # from the recorded topic, because the event confirming the closure comes
+    # slightly later.
     t_last_auto = last_twist_before(cmd_vel_auto, t_confirmed)
     if t_last_auto is None:
-        # Fall back to the value run_experiment.py already logged in the
-        # gate_close_confirmed event, if the raw topic trace is unavailable.
+        # If the topic was not recorded, use the value logged by
+        # run_experiment.py when the gate closed.
         parsed = parse_kv(confirmed[0]['value'], 'last_auto_cmd_sim_t')
         t_last_auto = float(parsed) if parsed not in (None, 'none') else None
     if t_last_auto is None:
@@ -655,13 +649,13 @@ def analyse_condition_c(rows, result):
     t_loss = t_last_auto
     result['t_loss_s'] = round(t_loss, 4)
 
-    # criterion 4: no /cmd_vel_auto AFTER confirmed closure.
+    # Check 4: no autonomous command after the gate closed.
     leaked = any_twist_after(cmd_vel_auto, t_confirmed) or result.get('reason') == 'gate_leak_after_close'
     chain_ok.append(('no_leak_after_close', not leaked))
     if leaked:
         fail_reasons.append('gate_leak_after_close')
 
-    # criterion 1: robot moving before failure.
+    # Check 1: the robot was moving before the loss.
     speed = speed_just_before(odom, t_loss)
     moving_before = (speed is not None and
                       (abs(speed[0]) > THETA_LIN_MOVING or abs(speed[1]) > THETA_ANG_MOVING))
@@ -669,8 +663,8 @@ def analyse_condition_c(rows, result):
     if not moving_before:
         fail_reasons.append('not_moving_before_failure')
 
-    # criterion 2: freshness at injection, from run_experiment's own
-    # pre_gate_state event (already enforced live; re-asserted here).
+    # Check 2: the last command was fresh when the gate closed.
+    # run_experiment.py also checks this during the trial.
     pre_gate = events(rows, '/experiment/event', value_prefix='pre_gate_state')
     fresh_ok = 'unknown'
     if pre_gate:
@@ -681,8 +675,8 @@ def analyse_condition_c(rows, result):
             fresh_ok = float(age) < 0.2 and nz == 'True'
     chain_ok.append(('command_fresh_and_nonzero_at_injection', fresh_ok))
 
-    # criterion 5: mode remained AUTO from loss to physical stop (computed below).
-    # criterion 6: timeout evidence.
+    # Check 5, that the robot stayed in AUTO, is worked out further down.
+    # Check 6: the timeout warning was logged.
     later_warns = sorted(r['sim_t'] for r in warn if r['sim_t'] >= t_loss)
     t_timeout_event = later_warns[0] if later_warns else None
     chain_ok.append(('timeout_evidence_observed', t_timeout_event is not None))
@@ -691,7 +685,7 @@ def analyse_condition_c(rows, result):
     else:
         fail_reasons.append('timeout_not_observed')
 
-    # criterion 7: final /cmd_vel safety zero after the timeout event.
+    # Check 7: a zero command was sent to the robot after the timeout.
     search_from = t_timeout_event if t_timeout_event is not None else t_loss
     t_safety_zero = first_twist_below(cmd_vel, search_from)
     zero_after_loss = t_safety_zero is not None and t_safety_zero > t_loss
@@ -701,12 +695,12 @@ def analyse_condition_c(rows, result):
     if t_safety_zero is not None:
         result['t_safety_zero_s'] = round(t_safety_zero, 4)
         result['deadman_command_response_s'] = round(t_safety_zero - t_loss, 4)
-        # Still reported under the earlier metric name.
+        # Also reported under its earlier name.
         result['deadman_response_time_s'] = result['deadman_command_response_s']
         result['deadman_timeout_branch_confirmed'] = (
             result['deadman_command_response_s'] >= DEADMAN_TIMEOUT_FLOOR_S)
 
-    # criterion 8: physical stop AFTER the safety zero (not merely after loss).
+    # Check 8: the robot stopped after the zero command.
     t_physical_stop = None
     if t_safety_zero is not None:
         t_physical_stop = debounced_stop_time(odom, t_safety_zero)
@@ -724,8 +718,8 @@ def analyse_condition_c(rows, result):
             dist = round(math.hypot(p1[0] - p0[0], p1[1] - p0[1]), 4)
             result['post_failure_travel_distance_m'] = dist
             result['physical_stopping_distance_m'] = dist
-        # Same interval from odometry, which is recorded more often than the
-        # 20 Hz map pose and so is less affected by sampling.
+        # The same distance from odometry, which is recorded more often than
+        # the 20 Hz map position.
         o0 = nearest_sample_at_or_before(odom, t_loss)
         o1 = nearest_sample_at_or_before(odom, t_physical_stop)
         if o0 and o1 and 'pos_x' in o0 and 'pos_x' in o1:
@@ -733,12 +727,9 @@ def analyse_condition_c(rows, result):
                 float(o1['pos_x']) - float(o0['pos_x']),
                 float(o1['pos_y']) - float(o0['pos_y'])), 4)
 
-    # criterion 5: AUTO-retention from t_loss to the physical stop, from
-    # POSITIVE multi-source evidence (auto_retention_proven) -- never vacuously
-    # True just because no /current_mode sample happened to fall in the window.
-    # A runtime deadman_not_in_auto verdict (the injection itself did not
-    # happen while AUTO) short-circuits straight to False; otherwise re-derive
-    # independently from the raw trace.
+    # The robot must stay in AUTO from the last command until it stops. If the
+    # run itself reported that it was not in AUTO, the answer is False.
+    # Otherwise it is worked out from the recording.
     if result.get('reason') == 'deadman_not_in_auto':
         mode_ok = False
         fail_reasons.append('deadman_not_in_auto')
@@ -751,7 +742,7 @@ def analyse_condition_c(rows, result):
                                  else 'auto_retention_not_proven')
     chain_ok.append(('mode_remained_auto', mode_ok))
 
-    # criterion 9: event ordering valid.
+    # Check 9: the events happened in the right order.
     order_ok = True
     if t_timeout_event is not None and t_safety_zero is not None:
         order_ok = order_ok and (t_loss <= t_timeout_event <= t_safety_zero)
@@ -761,20 +752,20 @@ def analyse_condition_c(rows, result):
     if not order_ok:
         fail_reasons.append('invalid_event_order')
 
-    # criterion 10: Nav2 cancelled only after measurement — verified from the
-    # trace via the explicit marker run_experiment.py logs immediately before
-    # nav.cancelTask(), rather than trusted from code structure alone.
+    # Nav2 must be cancelled only after the stop was measured.
+    # run_experiment.py logs this event just before cancelling, so the order
+    # can be checked in the recording.
     cancel_evt = events(rows, '/experiment/event', value_prefix='post_measurement_nav2_cancel_requested')
     cancel_ok = 'unknown'
     if cancel_evt and t_physical_stop is not None:
         cancel_ok = cancel_evt[0]['sim_t'] >= t_physical_stop
     elif cancel_evt and t_physical_stop is None:
-        cancel_ok = False  # cancel happened but we never confirmed a stop first
+        cancel_ok = False  # cancelled without a confirmed stop
     chain_ok.append(('nav2_cancelled_after_measurement', cancel_ok))
     if cancel_ok is False:
         fail_reasons.append('nav2_cancelled_before_measurement_complete')
 
-    # criteria 3, 4 already covered (gate confirmed to get here; leak above).
+    # Checks 3 and 4 are already done above.
     chain_ok.append(('gate_close_confirmed', True))
 
     result['causal_chain'] = ';'.join(f'{name}={val}' for name, val in chain_ok)
@@ -870,7 +861,7 @@ def main():
         print(f'intervention: {n_sci}/{len(intervention)} scientific mission success '
               f'(both interventions + no collision + C4 + RTH); '
               f'robot-rock collision (either rock) in {n_hit}; RTH ok in {n_rth}')
-        # B1 vs B2 comparison table.
+        # Table comparing B1 with B2.
         for iv in ('b1', 'b2'):
             stops = [r[f'{iv}_physical_stopping_time_s'] for r in intervention
                      if f'{iv}_physical_stopping_time_s' in r]

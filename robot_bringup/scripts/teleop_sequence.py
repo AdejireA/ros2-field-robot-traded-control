@@ -57,48 +57,33 @@ from std_msgs.msg import String
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import experiment_common as ec
 
-# Conservative, deliberately slower than keyboard_teleop's MAX_LIN/MAX_ANG
-# (0.50 m/s / 0.80 rad/s) — this is a controlled manoeuvre close to a
-# physical obstruction, not a claim about typical human-operator speed.
+# Slower than the limits in keyboard_teleop (0.50 m/s and 0.80 rad/s), because
+# the robot passes close to the rock. These speeds do not represent how a human
+# operator would drive.
 BYPASS_LIN = 0.18       # m/s
 BYPASS_ANG = 0.35       # rad/s
 
-# The rock was widened 1.3 m -> 2.0 m (west face now flush against ridge r2,
-# bypass only on the east). The robot's x=2.0 corridor line is now 0.30 m
-# INSIDE the rock's east face (2.30), and the rock's leading (south) edge is
-# only ~1.05 m north of the takeover point, so the old 26 deg diagonal clipped
-# the rock's south-east corner. Steepened so the robot is east of the rock's
-# east face + radius before it draws level with the rock.
-TURN_ANGLE = 1.00        # rad (~57 deg) yaw change for TURN_TO_BYPASS
-                          #   (was 0.45 / ~26 deg -- see redesign note above)
-RETURN_TURN_ANGLE = 0.55 # rad (~32 deg) -- was 0.35. The outbound/return
-                          # lateral shift is now ~0.90 m (x 2.0 <-> 2.90),
-                          # not 0.6 m; at the old 20 deg the ADVANCE_TO_CENTRE
-                          # leg would exceed its 10 s phase timeout.
-YAW_TOLERANCE = 0.05      # rad, "realigned" check (TURN_BACK, REALIGN_NORTH)
-CLEAR_MARGIN_Y = 0.5      # m past the obstruction's far (north) edge
-CENTRELINE_TOLERANCE_M = 0.25  # m -- matches nav2_params.yaml's own
-                                 # xy_goal_tolerance; see module docstring
+# Angle turned away from the corridor direction before passing the rock. The
+# rock's south edge is only about 1 m ahead of the takeover point, so the robot
+# has to turn steeply to clear the rock's south-east corner.
+TURN_ANGLE = 1.00  # rad (about 57 degrees)
+# Angle for steering back to the corridor centre line, in radians (about 32
+# degrees). The robot has to move about 0.90 m sideways, and a smaller angle
+# would not finish within the 10 s limit.
+RETURN_TURN_ANGLE = 0.55
+YAW_TOLERANCE = 0.05  # rad
+CLEAR_MARGIN_Y = 0.5  # m past the far (north) edge of the rock
+CENTRELINE_TOLERANCE_M = 0.25  # m, same as xy_goal_tolerance in nav2_params.yaml
 
 STOPPED_LIN = ec.ODOM_LINEAR_STOPPED
 STOPPED_ANG = ec.ODOM_ANGULAR_STOPPED
 
-# TURN_TO_BYPASS rotates in place. In a test run, creeping forward while turning
-# consumed the ~1.1 m of longitudinal room
-# between the B1 trigger pose (y ~ -1.35) and the C1 rock south face (y ~
-# -0.25) before the ~57 deg (TURN_ANGLE = 1.0 rad) bypass heading was reached
-# -- the phase then failed closed. Spending that clearance budget on heading
-# instead of forward motion is the minimal fix. TURN_ANGLE, the geometric
-# completion criterion, the angular direction and the fail-closed timeout are
-# all UNCHANGED -- only this phase's linear command changes (0.18 -> 0.0).
-# ADVANCE_BYPASS still creeps forward at BYPASS_LIN afterwards, unchanged.
-TURN_TO_BYPASS_LIN = 0.0     # m/s -- rotate in place
+# Turn on the spot. Moving forward while turning used up the space in front of
+# the rock before the turn was finished.
+TURN_TO_BYPASS_LIN = 0.0  # m/s
 
-# The per-phase fallback timeouts now live in experiment_common
-# (TELEOP_PHASE_TIMEOUTS_S) as the shared source of truth, so
-# run_experiment.py's OUTER wait on this sequence is sized from the SAME
-# numbers and cannot silently fall below their sum (the 45 s-vs-69 s bug).
-# Values are unchanged.
+# Time limit for each phase. They are stored in experiment_common.py so that
+# run_experiment.py can work out how long to wait for the whole sequence.
 PHASE_TIMEOUT_S = dict(ec.TELEOP_PHASE_TIMEOUTS_S)
 
 PUBLISH_RATE_HZ = 10.0
@@ -122,27 +107,22 @@ class TeleopSequence(Node):
         self._phase_pub = self.create_publisher(String, '/teleop_sequence/phase', status_qos)
         self._done_pub = self.create_publisher(String, '/teleop_sequence/done', 10)
 
-        # per-phase teleop_phase_start / teleop_phase_end events on the SAME
-        # /experiment/event stream run_experiment.py uses, so
-        # experiment_recorder timestamps them on the sim clock alongside every
-        # other orchestration event. Each teleop_phase_end carries
-        # completion=GEOMETRIC_CONDITION vs completion=FALLBACK_TIMEOUT -- the
-        # state machine knows which at the transition instant, so this is NOT
-        # inferred later from the final done string. Movement logic is
-        # unchanged.
+        # The start and end of each phase are published on the same event topic
+        # that run_experiment.py uses, so the recorder saves them all with
+        # simulation timestamps. The end event says whether the phase reached
+        # its target (GEOMETRIC_CONDITION) or ran out of time
+        # (FALLBACK_TIMEOUT).
         self._event_pub = self.create_publisher(String, '/experiment/event', 10)
 
         self.create_subscription(Odometry, '/odom', self._odom_cb, 10)
         self.create_subscription(String, '/teleop_sequence/trigger', self._trigger_cb, 10)
 
-        # Raw /odom -- body-frame velocity only (frame-invariant, used for
-        # the STABILISE stopped-check). NOT used for absolute position.
+        # Speed from wheel odometry, used to check that the robot has stopped.
         self._lin = 0.0
         self._ang = 0.0
         self._have_odom = False
 
-        # tf2-derived MAP-frame pose -- used for every absolute-position check
-        # (ADVANCE_BYPASS, ADVANCE_CLEAR) and for yaw.
+        # Position and heading on the map, from tf2.
         self._map_pose = ec.MapPoseTracker(self)
         self._pos_x = 0.0
         self._pos_y = 0.0
@@ -153,17 +133,16 @@ class TeleopSequence(Node):
         self._phase_start_t = 0.0
         self._start_yaw = 0.0
 
-        # per-intervention geometry, set from the trigger message (or left at
-        # the Corridor-3 / B2 default).
+        # Position of the rock and the path past it. Set by the trigger
+        # message; the B2 values are the default.
         self._corridor_x = ec.INTERVENTIONS[1]['corridor_x']
         self._bypass_offset_x = ec.INTERVENTIONS[1]['bypass_offset_x']
         self._obstruction_y = ec.OBSTRUCTION_Y
         self._intervention_id = ec.INTERVENTIONS[1]['id']
 
         self.create_timer(1.0 / PUBLISH_RATE_HZ, self._tick)
-        # readiness check: publish an explicit IDLE status at startup
-        # (transient_local) so reset_trial.py can confirm this node is up AND
-        # not already mid-manoeuvre before a trial begins.
+        # Report IDLE at startup so that reset_trial.py can confirm this node
+        # is running and not in the middle of a manoeuvre.
         self._publish_phase('IDLE')
         self.get_logger().info(
             'teleop_sequence ready, idle (waiting on /teleop_sequence/trigger "start_bypass")')
@@ -172,8 +151,8 @@ class TeleopSequence(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _odom_cb(self, msg: Odometry):
-        # Body-frame velocity only -- frame-invariant, used for the
-        # STABILISE stopped-check. Position/yaw come from _map_pose (below).
+        # Only the speed is used here. Position and heading come from
+        # _map_pose.
         self._lin = msg.twist.twist.linear.x
         self._ang = msg.twist.twist.angular.z
         self._have_odom = True
@@ -191,8 +170,8 @@ class TeleopSequence(Node):
         if self._phase is not None:
             self.get_logger().warn('trigger received while already running — ignored')
             return
-        # Parse optional per-intervention geometry; keep the B2/Corridor-3
-        # defaults for any missing key.
+        # Read the values given in the message. Missing ones keep the B2
+        # default.
         kv = {}
         for tok in tokens[1:]:
             if '=' in tok:
@@ -218,23 +197,23 @@ class TeleopSequence(Node):
         self._phase_pub.publish(msg)
 
     def _emit_event(self, text):
-        """Diagnostic event onto /experiment/event (recorder timestamps it)."""
+        """Publish an event for the recorder to save."""
         m = String()
         m.data = text
         self._event_pub.publish(m)
 
     def _diag_fields(self):
-        """Pose / heading / body-speed snapshot common to every phase event."""
+        """Position, heading and speed as text, added to every phase event."""
         return (f'map_x={self._pos_x:.3f} map_y={self._pos_y:.3f} '
                 f'yaw={self._yaw:.4f} '
                 f'yaw_delta_from_start={_wrap(self._yaw - self._start_yaw):.4f} '
                 f'body_lin={self._lin:.3f} body_ang={self._ang:.3f}')
 
     def _end_phase(self, completion, extra=''):
-        """Emit teleop_phase_end for the phase now ending. `completion` is
-        'GEOMETRIC_CONDITION' or 'FALLBACK_TIMEOUT' -- known here, at the
-        transition, never inferred afterwards. Called before _set_phase()
-        advances self._phase (or before _finish())."""
+        """Publish the end of the current phase. `completion` is
+        'GEOMETRIC_CONDITION' or 'FALLBACK_TIMEOUT'. Call it before moving to
+        the next phase.
+        """
         if self._phase is None:
             return
         dur = self._now() - self._phase_start_t
@@ -256,11 +235,10 @@ class TeleopSequence(Node):
         self.get_logger().info(f'teleop_sequence phase -> {phase}')
 
     def _finish(self, success: bool, failed_phase=None, fail_reason=None):
-        """Success => every phase met its geometric condition; failure => `failed_phase`
-        did not, and `fail_reason` says why (currently only
-        'fallback_timeout'). The old "done timeout (fallback timeouts: ...)"
-        success-with-caveats string is gone -- a bypass that used any timeout
-        is now a FAILURE, not a qualified success."""
+        """End the sequence and report the result. It is a success only if
+        every phase reached its target. Otherwise `failed_phase` names the
+        phase and `fail_reason` gives the cause.
+        """
         self._phase = None
         self._publish_cmd(0.0, 0.0)
         if success:
@@ -289,10 +267,10 @@ class TeleopSequence(Node):
         return self._elapsed() > PHASE_TIMEOUT_S.get(self._phase, 15.0)
 
     def _fail_phase(self, reason, extra=''):
-        """A safety-critical phase did not meet its geometric completion condition within
-        its bound. Stop the robot, emit an explicit failure event, and end the
-        sequence -- NEVER advance to the next phase on a timeout (in a test run,
-        blind fallback progression drove the robot into the C1 rock)."""
+        """Stop the robot and end the sequence because a phase ran out of time.
+        Going on to the next phase from the wrong position is unsafe; in an
+        early test it drove the robot into the rock.
+        """
         phase = self._phase
         dur = self._now() - self._phase_start_t
         self._publish_cmd(0.0, 0.0)
@@ -304,10 +282,10 @@ class TeleopSequence(Node):
         self._finish(success=False, failed_phase=phase, fail_reason=reason)
 
     def _advance_or_fail(self, natural_condition, next_phase, extra=''):
-        """Geometric condition satisfied -> advance to next_phase. Phase
-        timeout -> FAIL CLOSED via _fail_phase() (stop + end sequence),
-        NOT a silent transition. `extra` is the phase-specific target/error
-        string carried on both the teleop_phase_end and the failure event."""
+        """Move to next_phase if the target was reached, or fail if the phase
+        has run out of time. `extra` is text describing the target and the
+        error, added to the events.
+        """
         if natural_condition:
             self._end_phase('GEOMETRIC_CONDITION', extra)
             self._set_phase(next_phase)
@@ -336,10 +314,9 @@ class TeleopSequence(Node):
                                     f'stopped_ang_thresh={STOPPED_ANG}'))
 
         elif self._phase == 'TURN_TO_BYPASS':
-            # ROTATE IN PLACE (linear_x = TURN_TO_BYPASS_LIN = 0.0). bypass
-            # side is EAST: turning east from a north heading is clockwise,
-            # i.e. NEGATIVE angular.z (REP103) -- direction unchanged from
-            # before.
+            # Turn on the spot towards the open side of the rock. In ROS a
+            # negative angular.z is a clockwise turn, which is towards the east
+            # when facing north.
             turn_sign = -1.0 if ec.BYPASS_SIDE == 'east' else 1.0
             self._publish_cmd(TURN_TO_BYPASS_LIN, turn_sign * BYPASS_ANG)
             delta = abs(_wrap(self._yaw - self._start_yaw))
@@ -380,8 +357,7 @@ class TeleopSequence(Node):
                                     f'pos_err_y={clear_y - self._pos_y:.4f}'))
 
         elif self._phase == 'TURN_TO_CENTRE':
-            # Opposite sign of TURN_TO_BYPASS: steer back toward the
-            # corridor centreline (west, if the bypass side was east).
+            # Turn the other way, back towards the corridor centre line.
             turn_sign = 1.0 if ec.BYPASS_SIDE == 'east' else -1.0
             self._publish_cmd(BYPASS_LIN, turn_sign * BYPASS_ANG)
             delta = abs(_wrap(self._yaw - self._start_yaw))
