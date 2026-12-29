@@ -1,31 +1,27 @@
 """
-Experiment launch — Phase B redesigned experiment stack.
+Experiment launch — Condition A/B/C experiment stack.
 
 simulation.launch.py (Gazebo + robot + bridge) + arbitration_node
 (unmodified) + navigation.launch.py with experiment:=true (Nav2 output
 routed through cmd_vel_gate instead of straight to cmd_vel_auto — see that
-file's docstring for the full wiring and the "smoother auto-echo" fix)
-PLUS, new for this phase:
+file's docstring for the wiring), plus:
   - cmd_vel_gate        — Condition C command-stream-loss injection
   - experiment_recorder — sim-clock raw event trace -> event_csv_path
-  - keyboard_teleop     — human/diagnostic teleop, launched ONLY when
-                           scripted_teleop:=false (CONDITION B TELEOP
-                           COMMAND-AUTHORITY FIX 2026-09-06, §24.14). It
-                           publishes zeros to /cmd_vel_teleop at 10 Hz for
-                           its whole lifetime when it has no interactive TTY
-                           (launched from a launch file, stdin is not a
-                           terminal), so leaving it up alongside
-                           teleop_sequence gave /cmd_vel_teleop multiple
-                           competing publishers and diluted the scripted
-                           command stream (B_SMOKE_05: commanded −0.35 rad/s,
-                           achieved ~0.02 rad/s effective). In the scripted
-                           experiment (scripted_teleop:=true, the default)
-                           teleop_sequence is the SOLE /cmd_vel_teleop
+  - keyboard_teleop — human/diagnostic teleop, launched ONLY when
+                           scripted_teleop:=false. It publishes zeros to
+                           /cmd_vel_teleop at 10 Hz for its whole lifetime when
+                           it has no interactive TTY (launched from a launch
+                           file, stdin is not a terminal), so leaving it up
+                           alongside teleop_sequence gave /cmd_vel_teleop
+                           multiple competing publishers and diluted the
+                           scripted command stream (in a test run: commanded −0.35
+                           rad/s, achieved ~0.02 rad/s effective). In the
+                           scripted experiment (scripted_teleop:=true, the
+                           default) teleop_sequence is the SOLE /cmd_vel_teleop
                            publisher.
   - teleop_sequence      — scripted Condition B manoeuvre (scripted_teleop:=true)
   - obstacle_rock_c1 + obstacle_rock_c3 spawn + their two contact bridges —
-                           spawn_rock:=true ONLY (Phase B1-fix blocker #1 +
-                           MISSION EXTENSION 2026-09-06: the rocks are not in
+                           spawn_rock:=true ONLY (the rocks are not in
                            farm.sdf, so Conditions A/C run the shared route
                            completely unobstructed; Condition B spawns BOTH
                            rocks for its two intervention instances B1/B2)
@@ -77,42 +73,35 @@ def generate_launch_description():
     rock_model_path = PathJoinSubstitution(
         [farm_world_share, 'models', 'obstacle_rock', 'model.sdf'])
 
-    # Phase B1-fix blocker #1: obstacle_rock is spawned into the running
-    # world ONLY when spawn_rock:=true (Condition B), at the exact pose the
-    # geometry in EXPERIMENT_PROTOCOL.md §3 was derived for. Three-aisle
-    # redesign: relocated to CORRIDOR 3 (was x=-6.85 on Corridor 1) -- see
-    # experiment_common.OBSTRUCTION_CENTER, the single source of truth these
-    # arguments must keep matching. RUNTIME CONDITION B GEOMETRY REDESIGN
-    # (2026-09-05): centre x 1.15 -> 1.30 as the rock widened 1.3 m -> 2.0 m
-    # (west face flush against ridge r2 at x=0.30; span x in [0.30, 2.30]).
+    # obstacle_rock is spawned into the running world ONLY when
+    # spawn_rock:=true (Condition B), at the poses given in
+    # experiment_common.INTERVENTIONS, the single source of truth these
+    # arguments must keep matching.
     #
-    # RUNTIME CONDITION B FIX (2026-09-05): the first Condition B readiness
-    # run found NO obstacle_rock in Gazebo -- `gz model --list` empty, the
-    # contact topic present but with zero publishers. Root cause: `create`
-    # was started with no `-world`, so it first has to query
-    # `/gazebo/worlds`. farm.sdf pulls in 95 maize meshes + ridges/walls, so
-    # for the first ~10-30 s of a launch that service either is not up yet
-    # or answers with an EMPTY world list; ros_gz_sim `create` treats an
-    # empty list as fatal ("Failed to get world names.", exit -1) and does
-    # NOT retry it -- the spawner dies and the rock is silently never
-    # created (a non-required Node exiting does not tear the launch down).
-    # Fix: pass `-world farm_world` explicitly (the name really is
-    # farm_world -- see farm.sdf `<world name="farm_world">`). With the
-    # world known, `create` skips the `/gazebo/worlds` query entirely and
-    # goes straight to its OTHER loop -- `while (rclcpp::ok())` around
-    # `/world/farm_world/create`, 5 s per attempt, retried until the service
-    # exists -- which DOES wait correctly for a slow world. The 10 s timer
-    # (was 5 s, now matching the Nav2 delay below) just avoids a burst of
-    # pointless early retries; `create`'s own retry loop is what actually
-    # guarantees the spawn once Gazebo has finished loading.
-    # MISSION EXTENSION (2026-09-06, EXPERIMENT_PROTOCOL.md §24): Condition B
-    # now has TWO intervention obstructions in one mission -- B1 in Corridor 1
-    # and B2 in Corridor 3. They reuse the SAME model.sdf geometry but MUST
-    # be spawned under DISTINCT Gazebo entity names, because gz-sim scopes a
-    # contact sensor's topic by the entity name -- distinct names give two
-    # distinct contact topics with no SDF change. These entity names + poses
-    # must stay in sync with experiment_common.INTERVENTIONS (the single
-    # source of truth); the launch file can't import that module from
+    # The first Condition B readiness run found NO obstacle_rock in Gazebo --
+    # `gz model --list` empty, the contact topic present but with zero
+    # publishers. Root cause: `create` was started with no `-world`, so it
+    # first has to query `/gazebo/worlds`. farm.sdf pulls in 95 maize meshes +
+    # ridges/walls, so for the first ~10-30 s of a launch that service either
+    # is not up yet or answers with an EMPTY world list; ros_gz_sim `create`
+    # treats an empty list as fatal ("Failed to get world names.", exit -1) and
+    # does NOT retry it -- the spawner dies and the rock is silently never
+    # created (a non-required Node exiting does not tear the launch down). Fix:
+    # pass `-world farm_world` explicitly (the name really is farm_world -- see
+    # farm.sdf `<world name="farm_world">`). With the world known, `create`
+    # skips the `/gazebo/worlds` query entirely and goes straight to its OTHER
+    # loop -- `while (rclcpp::ok())` around `/world/farm_world/create`, 5 s per
+    # attempt, retried until the service exists -- which DOES wait correctly
+    # for a slow world. The 10 s timer (was 5 s, now matching the Nav2 delay
+    # below) just avoids a burst of pointless early retries; `create`'s own
+    # retry loop is what actually guarantees the spawn once Gazebo has finished
+    # loading. Condition B now has TWO intervention obstructions in one mission
+    # -- B1 in Corridor 1 and B2 in Corridor 3. They reuse the SAME model.sdf
+    # geometry but MUST be spawned under DISTINCT Gazebo entity names, because
+    # gz-sim scopes a contact sensor's topic by the entity name -- distinct
+    # names give two distinct contact topics with no SDF change. These entity
+    # names + poses must stay in sync with experiment_common.INTERVENTIONS (the
+    # single source of truth); the launch file can't import that module from
     # share/, so the values are mirrored here with this note.
     #   B1  obstacle_rock_c1  x=-6.70  (CORRIDOR1_X -6.0 + offset -0.70)
     #   B2  obstacle_rock_c3  x= 1.30  (CORRIDOR3_X  2.0 + offset -0.70)
@@ -142,7 +131,7 @@ def generate_launch_description():
         ],
     )
 
-    # Contact-sensor bridges (blocker #12, collision evidence) — one per rock,
+    # Contact-sensor bridges (collision evidence) — one per rock,
     # gated the same way. Each topic simply never exists if the rocks were
     # never spawned.
     contact_bridges = [
@@ -196,11 +185,10 @@ def generate_launch_description():
     )
 
     # ── 5. Keyboard teleop — human/diagnostic ONLY (scripted_teleop:=false) ─
-    # CONDITION B TELEOP COMMAND-AUTHORITY FIX (2026-09-06, §24.14): gated
-    # OFF for the scripted experiment. keyboard_teleop publishes a 10 Hz
-    # zero-Twist stream to /cmd_vel_teleop whenever it lacks an interactive
-    # TTY (i.e. always, when launched from a launch file), so running it next
-    # to teleop_sequence makes /cmd_vel_teleop a multi-publisher topic and
+    # Gated OFF for the scripted experiment. keyboard_teleop publishes a 10 Hz
+    # zero-Twist stream to /cmd_vel_teleop whenever it lacks an interactive TTY
+    # (i.e. always, when launched from a launch file), so running it next to
+    # teleop_sequence makes /cmd_vel_teleop a multi-publisher topic and
     # arbitration_node forwards whichever sample arrived last -- the scripted
     # angular command gets diluted by zeros. In scripted mode teleop_sequence
     # must be the SOLE publisher (reset_trial.py now enforces this:

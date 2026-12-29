@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-test_experiment_launch_teleop_authority.py — static test for the CONDITION B
-TELEOP COMMAND-AUTHORITY FIX (2026-09-06, EXPERIMENT_PROTOCOL.md §24.14).
+test_experiment_launch_teleop_authority.py — static test that
+only one node publishes /cmd_vel_teleop.
 
 No ROS runtime, no Gazebo. Loads experiment.launch.py, builds its
 LaunchDescription, and evaluates the launch conditions on the

@@ -15,43 +15,33 @@ Arguments:
                                 /cmd_vel_teleop and never touches Nav2) — saves the
                                 CPU/RAM the unused Nav2 stack would otherwise cost.
 
-RUNTIME LOCALIZATION FIX (2026-09-05): when use_slam=false, WHICH localisation
-publishes map->odom now depends on `experiment` (see below) -- exactly one of
-the two, never both:
-  experiment=false (default, the ORIGINAL 60-trial evaluation harness) — a
-    static map->odom transform fixed to the known spawn pose, UNCHANGED,
-    byte-for-byte, from before this fix (historical reproducibility).
-  experiment=true (Phase B) — nav2_amcl instead: continuously re-localises
-    map->odom against the existing static map and /scan, rather than a
-    single value fixed at t=0. See PROJECT_JOURNEY.md for the runtime
-    evidence (~0.55 m map-vs-Gazebo disagreement after one corridor,
-    growing to a physical ridge collision the static transform could not
-    see) that motivated this. amcl's own parameters (initial pose,
-    frames, particle counts) live in nav2_params.yaml.
+When use_slam=false, `experiment` selects what publishes map->odom. It is always
+exactly one of the two:
+  experiment=false (default, used by full_system.launch.py): a static
+    map->odom transform fixed to the known spawn pose.
+  experiment=true (used by experiment.launch.py): nav2_amcl, which keeps
+    correcting map->odom from the saved map and /scan. On the long experiment
+    route the static transform was not good enough: odometry drift reached
+    about 0.55 m after one corridor and later led to a ridge collision. AMCL's
+    parameters are in nav2_params.yaml.
 
-Nav2 controller output is remapped (default, experiment:=false — unchanged
-since the original 60-trial experiment):
+Nav2 controller output is remapped (default, experiment:=false):
   /cmd_vel          →  /cmd_vel_auto
   /cmd_vel_smoothed →  /cmd_vel_auto
 so that the mode_arbitration node controls final robot velocity.
 
-  experiment (default false) — Phase B1. When true, reroutes Nav2's output
+  experiment (default false) — when true, reroutes Nav2's output
   through cmd_vel_gate instead of straight to cmd_vel_auto:
     /cmd_vel          →  /cmd_vel_nav_raw   (controller_server, unsmoothed)
     /cmd_vel_nav_raw  →  velocity_smoother input
     /cmd_vel_smoothed →  /cmd_vel_nav       (smoother output — cmd_vel_gate's input)
-  This also fixes a latent wiring issue found during the Phase B0/B1 audit:
-  in the DEFAULT (experiment:=false) wiring, velocity_smoother's INPUT is
-  never remapped, so it subscribes to its relative default topic 'cmd_vel'
-  — which is arbitration_node's OUTPUT, not controller_server's. In AUTO
-  mode arbitration republishes at 20 Hz regardless of source, so the
-  smoother echoes a smoothed copy of arbitration's own output back into
-  /cmd_vel_auto continuously — a feedback loop that can refresh
-  arbitration's _last_auto_time even after the real Nav2 controller has
-  gone silent. This is left UNCHANGED for experiment:=false (byte-for-byte
-  historical reproducibility); experiment:=true gives velocity_smoother an
-  explicit, non-arbitration input so cmd_vel_gate can produce genuine
-  silence. See EXPERIMENT_PROTOCOL.md §7 / PROJECT_JOURNEY.md (Phase B1).
+  This also avoids a feedback loop present in the default wiring. There,
+  velocity_smoother's input is not remapped, so it subscribes to 'cmd_vel',
+  which is arbitration_node's OUTPUT and not the controller's. In AUTO mode the
+  smoother then echoes arbitration's own output back into /cmd_vel_auto, which
+  can keep refreshing arbitration's _last_auto_time after the real Nav2
+  controller has gone silent and so mask a command loss. With experiment:=true
+  the smoother has its own input, so closing cmd_vel_gate gives real silence.
 
 Prerequisites:
   sudo apt install ros-jazzy-nav2-bringup ros-jazzy-slam-toolbox
@@ -203,7 +193,7 @@ def launch_setup(context, *args, **kwargs):
             # Default (experiment:=false): input left on its relative default
             # ('cmd_vel', which resolves to arbitration_node's OUTPUT — see the
             # docstring's "latent wiring issue" note); output remapped to
-            # cmd_vel_auto, unchanged since the original 60-trial experiment.
+            # cmd_vel_auto (default wiring).
             # experiment:=true: input explicitly wired to the raw (unsmoothed)
             # controller output so the smoother is decoupled from arbitration's
             # output, and its smoothed output becomes cmd_vel_nav (the gate's
@@ -255,37 +245,19 @@ def launch_setup(context, *args, **kwargs):
             )
         )
 
-        # RUNTIME LOCALIZATION FIX (2026-09-05): map->odom authority is now
-        # EXACTLY ONE of two mutually exclusive publishers, chosen by
-        # `experiment`, never both:
+        # Exactly one node publishes map->odom, chosen by `experiment`:
         #
-        #   experiment:=false (default, the ORIGINAL 60-trial evaluation
-        #   harness, full_system.launch.py / scout_mission.py) -- UNCHANGED,
-        #   byte-for-byte: the static map->odom transform below, fixed to
-        #   the known spawn pose. This project's own established principle
-        #   (see this file's other experiment:=false branches, and
-        #   EXPERIMENT_PROTOCOL.md) is that the original evaluation's
-        #   results must remain historically reproducible; the drift this
-        #   fix addresses was only ever observed and only ever mattered for
-        #   Phase B's own long, multi-corridor missions.
+        #   experiment:=false (default, full_system.launch.py): the static
+        #   transform below, fixed to the known spawn pose.
         #
-        #   experiment:=true (Phase B, experiment.launch.py) -- the static
-        #   transform below is NOT launched at all; nav2_amcl publishes
-        #   map->odom instead (amcl.tf_broadcast: true, nav2_params.yaml),
-        #   continuously corrected against the existing static map and the
-        #   existing /scan, rather than a single value fixed at t=0.
+        #   experiment:=true (experiment.launch.py): nav2_amcl
+        #   (amcl.tf_broadcast: true in nav2_params.yaml).
         #
-        # Root cause this replaces (see PROJECT_JOURNEY.md for the full
-        # runtime evidence): the static transform is correct only at the
-        # instant it is published. It never re-reads /scan or the map
-        # again, so every metre of uncorrected wheel-odometry drift after
-        # that instant is added directly, unchanged, straight into Nav2's
-        # belief of the robot's map-frame pose -- confirmed by the ~0.55 m
-        # map-vs-Gazebo disagreement after only Corridor 1, growing to the
-        # robot physically climbing a crop ridge while Nav2 still believed
-        # it was on the Corridor 3 centreline. AMCL corrects this
-        # continuously by re-localising against the map/scan match, which
-        # is exactly the mechanism a static transform has none of.
+        # The static transform is right only at the start. Odometry drift after
+        # that goes straight into the map-frame pose: about 0.55 m after
+        # Corridor 1, and later the robot climbed a crop ridge while Nav2 still
+        # placed it on the Corridor 3 centreline. AMCL corrects the drift by
+        # matching /scan against the map.
         if experiment:
             nav2_nodes.append(
                 LifecycleNode(
@@ -368,7 +340,7 @@ def generate_launch_description():
                               description='false = skip the full Nav2 stack, slam_toolbox only'),
         DeclareLaunchArgument('experiment', default_value='false',
                               description='true = route Nav2 output through cmd_vel_gate '
-                                          '(cmd_vel_nav) for the Phase B experiment instead of '
+                                          '(cmd_vel_nav) for the experiment instead of '
                                           'straight to cmd_vel_auto; see docstring'),
         OpaqueFunction(function=launch_setup),
     ])

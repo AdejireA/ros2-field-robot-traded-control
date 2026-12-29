@@ -28,7 +28,7 @@ State:   /gate/state (std_msgs/Bool, TRANSIENT_LOCAL so a late subscriber —
          sim-time reading (use_sim_time:=true) so the exact close instant is
          recoverable without depending solely on message header stamps.
 
-Used only by the Phase B experiment (experiment.launch.py, navigation
+Used only by the Condition A/B/C experiment (experiment.launch.py, navigation
 experiment:=true). Not part of full_system.launch.py / the production
 mode-arbitration path, and does not import or modify
 mode_arbitration/arbitration_node.py.

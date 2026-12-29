@@ -22,17 +22,16 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
 
-  <!-- Phase B experiment scripts (robot_bringup/scripts/*.py) — audited by
+  <!-- Condition A/B/C experiment scripts (robot_bringup/scripts/*.py) — audited by
        direct import; nothing here is speculative. tf2_geometry_msgs was
        considered and NOT added: no script imports it (MapPoseTracker uses
        tf2_ros's Buffer.lookup_transform() directly). -->
   <exec_depend>rclpy</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
-  <!-- std_srvs: Empty service type for AMCL's /request_nomotion_update,
-       called by reset_trial.py to force a fresh localisation estimate from
-       a stationary AMCL during the readiness gate (RUNTIME READINESS FIX,
-       2026-09-05). -->
+  <!-- std_srvs: Empty service type for AMCL's /request_nomotion_update, called by
+       reset_trial.py to force a fresh localisation estimate from a stationary
+       AMCL during the readiness gate (RUNTIME READINESS FIX). -->
   <exec_depend>std_srvs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>rosgraph_msgs</exec_depend>

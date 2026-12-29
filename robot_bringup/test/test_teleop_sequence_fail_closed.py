@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-test_teleop_sequence_fail_closed.py — focused regression test for the
-SCRIPTED-BYPASS FAIL-CLOSED state machine (2026-09-06,
-EXPERIMENT_PROTOCOL.md §24.12).
+test_teleop_sequence_fail_closed.py — tests that the bypass stops,
+and does not carry on, when a phase runs out of time.
 
 Constructs a real TeleopSequence node (rclpy context, no spin, no Gazebo),
 drives a single `_tick()` with hand-set pose/phase state, and asserts:
@@ -124,9 +123,9 @@ def test_realign_north_timeout_fails_closed():
 
 
 def test_turn_to_bypass_rotates_in_place():
-    # §24.13: TURN_TO_BYPASS must command linear_x == 0.0 while rotating,
-    # with angular still toward the bypass side (east -> negative omega),
-    # and must NOT yet advance while the yaw target is unmet.
+    # : TURN_TO_BYPASS must command linear_x == 0.0 while rotating, with
+    # angular still toward the bypass side (east -> negative omega), and must
+    # NOT yet advance while the yaw target is unmet.
     rclpy.init()
     try:
         node, _done, cmd = _mk_node()

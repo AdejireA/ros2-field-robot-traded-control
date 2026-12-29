@@ -1,116 +1,52 @@
 #!/usr/bin/env python3
 """
-run_experiment — orchestrator for the Phase B redesigned experiment
-(Condition A/B/C). Replaces scout_mission.py for the NEW experiment;
-scout_mission.py is left untouched as the historical harness.
+run_experiment: run one trial of Condition A, B or C.
 
-Phase B1-fix (independent review corrections, THEN extended to the
-three-aisle mission — see EXPERIMENT_PROTOCOL.md and the Phase B1-fix
-PROJECT_JOURNEY.md entries for the full rationale):
+Route. Fifteen waypoints: north through Corridor 1, south through 2, north
+through 3, south through 4, then back along the south headland to HOME.
+Conditions A and B drive the whole route and must finish near HOME
+(check_home()). Condition C ends at its measurement in Corridor 2. Each
+headland change is split into a sideways move and a separate rotation, and the
+new heading is checked through tf2 before the next corridor starts
+(ALIGNMENT_CHECKS in drive_plain_legs()). All conditions drive the same legs in
+the same order up to their own injection point.
 
-  - MISSION EXTENSION (2026-09-06, EXPERIMENT_PROTOCOL.md §24): the route is
-    now 15 waypoints -- a full four-corridor serpentine scout plus RTH:
-    join C1 -> C1 north -> north headland -> C2 south -> south headland ->
-    C3 north -> north headland -> C4 south -> RTH westbound along the south
-    headland -> HOME. Conditions A and B run the WHOLE route (including RTH);
-    Condition C still stops at its Corridor-2 measurement and does not
-    continue. Mission success for A/B requires the robot to actually be back
-    near HOME (check_home()).
-  - RUNTIME FIX (2026-09-05, first real Condition A smoke
-    test): each headland transition used to be ONE combined waypoint doing
-    a ~4 m lateral move AND a 180-degree heading reversal at once; in real
-    Nav2/DWB execution this let the controller swing into a crop ridge
-    during the turn, so each transition is now staged into an explicit
-    lateral move (heading unchanged) followed by an explicit in-place
-    rotation, with the achieved heading independently re-checked via tf2
-    (see drive_plain_legs()'s ALIGNMENT_CHECKS handling) before the next
-    long corridor leg is allowed to start. ALL THREE conditions drive every
-    PLAIN leg that precedes their condition-specific injection point in the
-    exact same order Condition A always uses for the whole route — B and C
-    never skip a leg or cut a diagonal shortcut from spawn (blocker #2, and
-    the three-aisle redesign's own requirement that "the route before
-    intervention must be identical to Condition A"). See drive_plain_legs().
-  - Condition B has TWO injection points (MISSION EXTENSION 2026-09-06):
-    B1 on the C1 northbound leg and B2 on the C3 northbound leg, both found
-    by name via experiment_common.INTERVENTIONS -> ec.route_index(). B1 and
-    B2 are paired intervention INSTANCES within one Condition-B mission, not
-    separate conditions; run_intervention() runs the identical cycle for
-    each (only the translated geometry differs), and the scripted teleop
-    node re-arms to IDLE between them.
-  - Condition C's injection point is still 'corridor2_south_end' (Corridor 2
-    SOUTHBOUND), likewise found by name via ec.route_index() — relocated
-    from Corridor 1 northbound so it is geometrically independent of the
-    Corridor-3 rock and still occurs on a clear, already-cruising straight
-    segment.
-  - Every trigger/threshold comparison against a MAP-frame constant
-    (OBSTRUCTION_CENTER, BYPASS_OFFSET_X, GATE_CLOSE_TRIGGER_Y) now uses the
-    robot's tf2-derived MAP-frame pose (ExperimentMonitor.get_map_pose()),
-    not raw /odom (which is in the ODOM frame) (blocker #3).
-  - Condition B: at the intervention trigger, run_intervention() now
-    EXPLICITLY cancels the monitored-leg Nav2 goal and waits (bounded,
-    ec.NAV_CANCEL_CONFIRM_TIMEOUT_S) for isTaskComplete() to confirm the
-    task is terminal BEFORE requesting MANUAL -- so the scripted bypass
-    never runs on top of a live Nav2 controller/recovery task (Condition B
-    NAV2 LIFECYCLE FIX 2026-09-06, EXPERIMENT_PROTOCOL.md §24.11; supersedes
-    the earlier "leave the goal active, let the handback goToPose preempt
-    it" approach after B_SMOKE_02 recorded a rock contact during a resume
-    on top of an unhealthy leftover task). FAIL CLOSED (reason
-    'nav_cancel_timeout') if the cancel is not confirmed. The handback
-    resume is then a genuinely fresh goToPose(). Conditions A and C are
-    unchanged -- neither cancels around an injection point (blocker #4 still
-    holds for C: its teardown cancel runs strictly AFTER measurement).
-  - Condition C NEVER calls nav.cancelTask() before or during the failure
-    window. The gate-close request is followed by an explicit wait for
-    /gate/state to confirm CLOSED before the loss event is logged; any
-    /cmd_vel_auto message observed after that confirmed instant marks the
-    trial INVALID (gate_leak_after_close). The goal is only cancelled for
-    teardown AFTER the safety stop has been fully measured (blockers
-    #5, #6).
-  - Condition C's trigger additionally requires the robot to already be
-    MOVING (odom linear or angular speed above the "moving" threshold) AND
-    the last /cmd_vel_auto command to be non-zero — command loss is never
-    injected while the robot is naturally stopped/slowing (blocker #7).
+Condition B (intervention). Two takeovers, B1 in Corridor 1 and B2 in
+Corridor 3, defined in experiment_common.INTERVENTIONS and run by the same
+function, run_intervention(). At the trigger the script:
+  1. cancels the active Nav2 goal and waits until the task has ended;
+  2. requests MANUAL and starts the bypass in teleop_sequence.py;
+  3. when the bypass reports success, requests AUTO and sends a new goal.
+If the cancellation is not confirmed, or the bypass fails or never reports, the
+trial fails and AUTO is not requested.
 
-  - No wall-clock LATENCY MEASUREMENT here. Every timestamp that matters for
-    a reported metric comes from experiment_recorder's sim-clock event log,
-    not this script's Python time.time(). time.sleep() below is control-flow
-    poll cadence only.
+Condition C (deadman). The robot must be moving with a non-zero autonomous
+command when the gate closes. The script waits for /gate/state to confirm
+CLOSED before it logs the loss. Any later /cmd_vel_auto message makes the
+trial invalid (gate_leak_after_close). The Nav2 goal is cancelled only after
+the stop has been measured.
+
+Frames. Triggers and positions are compared with the map-frame pose from tf2,
+not with raw /odom.
+
+Timing. Reported metrics come from the simulation-time event log written by
+experiment_recorder. The time.sleep() calls here only pace polling loops.
 
 Usage:
   python3 run_experiment.py --condition reference    --trial-id A_01
   python3 run_experiment.py --condition intervention --trial-id B_01
   python3 run_experiment.py --condition deadman      --trial-id C_01
 
-Requires experiment.launch.py already running. For --condition intervention,
-also requires it launched with spawn_rock:=true (the obstruction is no
-longer embedded in farm.sdf — see EXPERIMENT_PROTOCOL.md §1/§8 and
-farm_world/models/obstacle_rock/).
+experiment.launch.py must already be running, with spawn_rock:=true for
+Condition B.
 
-Exit code 0 = trial outcome SUCCESS, 1 = FAIL/UNKNOWN (a lightweight
-real-time verdict for run_experiment_trials.sh's trials_index.csv
-bookkeeping, NOT the final research-grade determination, which
-analyse_experiment.py makes from the raw recorder trace). Exit code 3 =
-DIAGNOSTIC_STOP (see --stop-after-waypoint below) -- deliberately distinct
-from both 0 and 1 so a diagnostic run can never be mistaken for a formal
-trial outcome by anything (a human, a shell script) checking the exit code.
+Exit codes: 0 = SUCCESS, 1 = FAIL or UNKNOWN, 3 = DIAGNOSTIC_STOP. Codes 0 and
+1 are the live verdict; analyse_experiment.py makes the final one from the
+recorded trace.
 
-RUNTIME DIAGNOSTIC (2026-09-05), --stop-after-waypoint <label>: TEMPORARY,
-diagnostic-only flag for isolating where MAP-frame vs. Gazebo-frame pose
-divergence begins. Runs the named --condition's route EXACTLY as currently
-defined (ROUTE, Nav2 parameters, arbitration, the gate, farm geometry, and
-Condition A/B/C behaviour are all completely untouched by this flag) but
-stops cleanly the instant the named waypoint reports SUCCEEDED: any active
-Nav2 goal is (trivially, since the named waypoint just completed) not
-left running, one safe zero /cmd_vel_auto is published via the existing
-perform_shutdown_cleanup() path, the current MapPoseTracker (tf2 MAP-frame)
-pose is printed and logged, and the process exits 3 (DIAGNOSTIC_STOP) --
-never 0 (SUCCESS) or 1 (FAIL). This is NOT a formal experimental trial, is
-never fed into trials_index_v2.csv's scientific/runtime verdicts as a real
-attempt, and defines no new scientific metric or failure_reason. Example
-(diagnosing where pose divergence begins, stopping right after Corridor 1
-northbound completes):
-  python3 run_experiment.py --condition reference --trial-id DIAG_01 \
-      --stop-after-waypoint corridor1_north_end
+--stop-after-waypoint LABEL is a diagnostic option. It drives the chosen
+condition's route as usual but stops cleanly once the named waypoint succeeds,
+prints the map-frame pose and exits with code 3. It never counts as a trial.
 """
 import argparse
 import math
@@ -136,15 +72,14 @@ import experiment_common as ec
 
 CMD_ZERO_EPS = 0.0005   # below this, a /cmd_vel_auto command counts as "zero"
 
-# Phase B1-fix2 (blocker #14): command-stream "freshness" bound for the
-# Condition C trigger precondition. controller_server's controller_frequency
-# and velocity_smoother's smoothing_frequency are both 20.0 Hz
-# (nav2_params.yaml), so /cmd_vel_nav's nominal inter-message interval is
-# 0.05 s on the SIM clock (tied to controller iterations, not wall-clock RTF
-# jitter). 0.2 s is 4x that nominal period -- generous enough to absorb a
-# missed tick or two without ever accepting a command that is actually
-# stale (a genuinely stalled/crashed Nav2 would leave this at seconds, not
-# fractions of a second).
+# command-stream "freshness" bound for the Condition C trigger precondition.
+# controller_server's controller_frequency and velocity_smoother's
+# smoothing_frequency are both 20.0 Hz (nav2_params.yaml), so /cmd_vel_nav's
+# nominal inter-message interval is 0.05 s on the SIM clock (tied to controller
+# iterations, not wall-clock RTF jitter). 0.2 s is 4x that nominal period --
+# generous enough to absorb a missed tick or two without ever accepting a
+# command that is actually stale (a genuinely stalled/crashed Nav2 would leave
+# this at seconds, not fractions of a second).
 AUTO_CMD_FRESHNESS_BOUND_S = 0.2
 
 
@@ -155,14 +90,12 @@ class _StopTrial(Exception):
 
 
 class _DiagnosticStop(Exception):
-    """RUNTIME DIAGNOSTIC (2026-09-05): raised by run_waypoint() the
-    instant --stop-after-waypoint's named waypoint reports SUCCEEDED, so
-    main()'s own except clause can end the run cleanly and report the
-    MapPoseTracker pose, instead of continuing on to drive the rest of the
-    route. TEMPORARY and diagnostic-only -- see --stop-after-waypoint's
-    own module-docstring help text and PROJECT_JOURNEY.md. Never raised
-    unless --stop-after-waypoint was explicitly passed; carries the
-    waypoint label that triggered the stop, for reporting."""
+    """Raised by run_waypoint() the instant --stop-after-waypoint's named waypoint
+    reports SUCCEEDED, so main()'s own except clause can end the run cleanly
+    and report the MapPoseTracker pose, instead of continuing on to drive the
+    rest of the route. Diagnostic only; see the module docstring. Never raised unless --stop-after-waypoint was
+    explicitly passed; carries the waypoint label that triggered the stop, for
+    reporting."""
 
     def __init__(self, label):
         self.label = label
@@ -170,16 +103,15 @@ class _DiagnosticStop(Exception):
 
 
 class _MissionInterrupted(Exception):
-    """RUNTIME SAFETY FIX 2 (2026-09-05): raised by THIS script's own
-    SIGINT/SIGTERM handler (see _install_signal_handlers()), never by
-    rclpy or Python's own default signal handling. main() is run with
+    """Raised by THIS script's own SIGINT/SIGTERM handler (see
+    _install_signal_handlers()), never by rclpy or Python's own default signal
+    handling. main() is run with
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO), so a
-    SIGINT/SIGTERM no longer invalidates the ROS context on its own --
-    this exception is what tells main()'s own except clause a signal
-    arrived, while rclpy.ok() is still guaranteed True, so
-    perform_shutdown_cleanup() can actually cancel the active Nav2 goal
-    and publish a safe stop before this script chooses to call
-    rclpy.shutdown() itself."""
+    SIGINT/SIGTERM no longer invalidates the ROS context on its own -- this
+    exception is what tells main()'s own except clause a signal arrived, while
+    rclpy.ok() is still guaranteed True, so perform_shutdown_cleanup() can
+    actually cancel the active Nav2 goal and publish a safe stop before this
+    script chooses to call rclpy.shutdown() itself."""
 
     def __init__(self, signum):
         self.signum = signum
@@ -191,10 +123,9 @@ class _MissionInterrupted(Exception):
 
 
 def _install_signal_handlers():
-    """RUNTIME SAFETY FIX 2 (2026-09-05): install this process's own
-    SIGINT/SIGTERM handlers -- for THIS SCRIPT ONLY, since they are
-    installed here in run_experiment.py's own main(), not in any shared
-    module; no other node or process in the system is affected.
+    """Install this process's own SIGINT/SIGTERM handlers -- for THIS SCRIPT ONLY,
+    since they are installed here in run_experiment.py's own main(), not in any
+    shared module; no other node or process in the system is affected.
 
     Deliberately does NO ROS work, and nothing else "heavy", inside the
     handler itself: it only raises _MissionInterrupted. Signal delivery in
@@ -244,8 +175,8 @@ class ExperimentMonitor(Node):
         super().__init__('run_experiment_monitor')
         self._mode = 'unknown'
 
-        # Raw /odom -- body-frame velocity only. NOT used for absolute
-        # position (blocker #3) -- see _map_pose below.
+        # Raw /odom -- body-frame velocity only. NOT used for absolute position
+        # -- see _map_pose below.
         self._lin = 0.0
         self._ang = 0.0
         self._have_odom = False
@@ -260,36 +191,34 @@ class ExperimentMonitor(Node):
         self.create_timer(0.05, self._map_pose_tick)  # 20 Hz
 
         # Raw /odom position too -- recorded alongside map pose in every
-        # event log (Phase B1-fix instruction: "Record both"), never used
+        # event log, never used
         # for a map-frame comparison.
         self._odom_x = 0.0
         self._odom_y = 0.0
 
-        # RUNTIME FIX (2026-09-05): whether a Nav2 goToPose() goal may still
-        # be active right now -- the single source of truth run_waypoint()
-        # and the shutdown-cleanup path both read/update, so any abnormal
-        # exit knows whether there is actually anything to cancel before
-        # ROS context teardown. True only between a successful goToPose()
-        # call and that same goal's own completion; deliberately left True
-        # across a 'TRIGGERED' monitor_fn break (Condition B/C's own
-        # design -- the goal is intentionally left active for the caller to
-        # decide what to do with, see run_waypoint()'s docstring) until
-        # whatever handles that trigger explicitly clears it.
+        # Whether a Nav2 goToPose() goal may still be active right now -- the
+        # single source of truth run_waypoint() and the shutdown-cleanup path
+        # both read/update, so any abnormal exit knows whether there is
+        # actually anything to cancel before ROS context teardown. True only
+        # between a successful goToPose() call and that same goal's own
+        # completion; deliberately left True across a 'TRIGGERED' monitor_fn
+        # break (Condition B/C's own design -- the goal is intentionally left
+        # active for the caller to decide what to do with, see run_waypoint()'s
+        # docstring) until whatever handles that trigger explicitly clears it.
         self._nav_goal_active = False
 
-        # RUNTIME SAFETY FIX 2 (2026-09-05): guards perform_shutdown_cleanup()
-        # against running more than once for a single trial -- multiple
-        # paths (a signal, an exception, the residual-goal check) could in
-        # principle all reach it; this makes a second call a harmless,
-        # logged no-op instead of repeating cancellation/stop publishing.
+        # Guards perform_shutdown_cleanup() against running more than once for
+        # a single trial -- multiple paths (a signal, an exception, the
+        # residual-goal check) could in principle all reach it; this makes a
+        # second call a harmless, logged no-op instead of repeating
+        # cancellation/stop publishing.
         self._cleanup_done = False
 
-        # RUNTIME DIAGNOSTIC (2026-09-05): --stop-after-waypoint's target
-        # label, if any -- None (the default) means this diagnostic is not
-        # active and run_waypoint() behaves exactly as before. Set once by
-        # main() from args.stop_after_waypoint immediately after this node
-        # is constructed; never touched by ROUTE/condition/injection logic
-        # itself.
+        # --stop-after-waypoint's target label, if any -- None (the default)
+        # means this diagnostic is not active and run_waypoint() behaves
+        # exactly as before. Set once by main() from args.stop_after_waypoint
+        # immediately after this node is constructed; never touched by
+        # ROUTE/condition/injection logic itself.
         self._diagnostic_stop_after = None
 
         # Condition C: gate state + command-stream-loss bookkeeping.
@@ -312,15 +241,13 @@ class ExperimentMonitor(Node):
         # gating the FIRST publish on recorder discovery in wait_for_recorder(),
         # NOT by latching this stream TRANSIENT_LOCAL -- a latched multi-event
         # stream would replay stale events from an earlier attempt into a
-        # later trace. See wait_for_recorder() and PROJECT_JOURNEY.md
-        # (2026-09-05, "trial_start one-shot event lost at process startup").
+        # later trace. See wait_for_recorder().
         self._event_pub = self.create_publisher(String, '/experiment/event', 10)
 
-        # RUNTIME EVENT-TRACE FIX (2026-09-05): latched view of the recorder's
-        # own readiness line. experiment_recorder publishes
-        # /experiment_recorder/status TRANSIENT_LOCAL depth 1; match that QoS
-        # so a late-joining subscriber still gets the last message. Used only
-        # by wait_for_recorder() below.
+        # Latched view of the recorder's own readiness line.
+        # experiment_recorder publishes /experiment_recorder/status
+        # TRANSIENT_LOCAL depth 1; match that QoS so a late-joining subscriber
+        # still gets the last message. Used only by wait_for_recorder() below.
         self._recorder_status = None
         _status_qos = QoSProfile(
             depth=1,
@@ -364,8 +291,8 @@ class ExperimentMonitor(Node):
         self._last_auto_lin = msg.twist.linear.x
         self._last_auto_ang = msg.twist.angular.z
         self._last_auto_msg_sim_t = self.get_clock().now().nanoseconds * 1e-9
-        # blocker #6: ANY /cmd_vel_auto message after confirmed gate closure
-        # is a leak -- once closed+confirmed, nothing should ever arrive here.
+        # ANY /cmd_vel_auto message after confirmed gate closure is a leak --
+        # once closed+confirmed, nothing should ever arrive here.
         if self._gate_confirmed_closed:
             self._leak_after_close = True
 
@@ -377,9 +304,9 @@ class ExperimentMonitor(Node):
 
     # ── Recorder-discovery handshake ────────────────────────────────────
     def wait_for_recorder(self, timeout=15.0):
-        """RUNTIME EVENT-TRACE FIX (2026-09-05): block until experiment_recorder
-        has actually DISCOVERED this node's /experiment/event publisher before
-        the one-shot trial_start is published.
+        """Block until experiment_recorder has actually DISCOVERED this node's
+        /experiment/event publisher before the one-shot trial_start is
+        published.
 
         The failure this closes: /experiment/event is RELIABLE but VOLATILE.
         This publisher is created milliseconds before main() publishes
@@ -460,8 +387,7 @@ class ExperimentMonitor(Node):
         return math.hypot(self._map_x - x, self._map_y - y)
 
     def pose_log_fields(self):
-        """Both odom-frame raw position and map-frame pose, for event logs
-        (Phase B1-fix instruction: record both, never just one)."""
+        """Both odom-frame raw position and map-frame pose, for event logs."""
         return (f'odom_pos=({self._odom_x:.3f},{self._odom_y:.3f}) '
                 f'map_pos=({self._map_x:.3f},{self._map_y:.3f},{self._map_yaw:.3f})')
 
@@ -476,13 +402,12 @@ class ExperimentMonitor(Node):
         return self._stopped_run >= debounce
 
     def set_mode(self, mode_pub, mode_str, timeout=5.0):
-        """Phase B1-fix2 (blockers #4/#5): logs the FIRST /mode publication
-        (mode_request_sent) and the later confirmation (mode_confirmed) as
-        two SEPARATE events with their own sim timestamps, instead of one
-        combined line logged only after confirmation. The analyser's
-        AUTO<->MANUAL command-response timing is defined from the first
-        publication (below the /mode topic's own raw recorder timestamp is
-        the authoritative source; this event is the human-readable mirror),
+        """Logs the FIRST /mode publication (mode_request_sent) and the later confirmation
+        (mode_confirmed) as two SEPARATE events with their own sim timestamps,
+        instead of one combined line logged only after confirmation. The
+        analyser's AUTO<->MANUAL command-response timing is defined from the
+        first publication (below the /mode topic's own raw recorder timestamp
+        is the authoritative source; this event is the human-readable mirror),
         not from the (later, polling-delayed) confirmation."""
         msg = String()
         msg.data = mode_str
@@ -505,10 +430,10 @@ class ExperimentMonitor(Node):
         self.log(f'gate_close_requested {self.pose_log_fields()} speed={self.speed_body():.3f}')
 
     def wait_gate_closed(self, timeout=2.0):
-        """Blocks until /gate/state reports CLOSED (or timeout). Only after
-        this returns True is the command-stream-loss event considered
-        confirmed (blocker #6) -- _gate_confirmed_closed then arms the
-        zero-leak check in _cmd_vel_auto_cb."""
+        """Blocks until /gate/state reports CLOSED (or timeout). Only after this returns
+        True is the command-stream-loss event considered confirmed --
+        _gate_confirmed_closed then arms the zero-leak check in
+        _cmd_vel_auto_cb."""
         deadline = time.time() + timeout
         while self._gate_open and time.time() < deadline:
             time.sleep(0.01)
@@ -523,33 +448,31 @@ class ExperimentMonitor(Node):
         return False
 
     def run_teleop_sequence(self, iv=None, timeout=None):
-        """Phase B1-fix2 (blocker #6): explicit teleop_start / teleop_done
-        events with their own sim timestamps -- the analyser's manual-
-        manoeuvre-duration metric is defined between these two, not between
-        the (looser) mode_confirmed events, which include the arbitration
-        polling/confirmation overhead before the manoeuvre itself begins.
+        """Explicit teleop_start / teleop_done events with their own sim timestamps -- the
+        analyser's manual-manoeuvre-duration metric is defined between these
+        two, not between the (looser) mode_confirmed events, which include the
+        arbitration polling/confirmation overhead before the manoeuvre itself
+        begins.
 
-        MISSION EXTENSION (2026-09-06): `iv` is one experiment_common.
-        INTERVENTIONS entry (B1 / B2). Its corridor centre-line and bypass
-        hold x are passed to teleop_sequence in the trigger message so the
-        SAME manoeuvre serves both instances; both events carry
-        intervention_id for B1/B2 attribution. `iv=None` keeps the bare
-        'start_bypass' for manual/diagnostic use.
+        `iv` is one experiment_common.INTERVENTIONS entry (B1 / B2). Its
+        corridor centre-line and bypass hold x are passed to teleop_sequence in
+        the trigger message so the SAME manoeuvre serves both instances; both
+        events carry intervention_id for B1/B2 attribution. `iv=None` keeps the
+        bare 'start_bypass' for manual/diagnostic use.
 
-        CONDITION B ORCHESTRATION FIX (2026-09-06): the outer wait defaults
-        to ec.TELEOP_OUTER_TIMEOUT_S (teleop_sequence's total phase budget +
-        margin, ~84 s), NOT a hand-picked 45 s that was shorter than the 69 s
-        phase budget and could expire mid-sequence. Returns the
-        /teleop_sequence/done string, or None if that message never arrived
-        by the deadline -- the caller MUST treat None as fail-closed (do not
-        hand back to AUTO).
+        The outer wait defaults to ec.TELEOP_OUTER_TIMEOUT_S (teleop_sequence's
+        total phase budget + margin, ~84 s), NOT a hand-picked 45 s that was
+        shorter than the 69 s phase budget and could expire mid-sequence.
+        Returns the /teleop_sequence/done string, or None if that message never
+        arrived by the deadline -- the caller MUST treat None as fail-closed
+        (do not hand back to AUTO).
 
-        SCRIPTED-BYPASS FAIL-CLOSED (2026-09-06, §24.12): the /teleop_sequence/
-        done string is now either 'done success intervention_id=<ID>' (every
-        phase met its geometric condition) or 'done failure phase=<P>
-        reason=fallback_timeout intervention_id=<ID>' (a phase hit its time
-        limit -- the sequence STOPS there, it does not advance). The caller
-        treats anything that is not a clean 'done success' as fail-closed."""
+        The /teleop_sequence/ done string is now either 'done success
+        intervention_id=<ID>' (every phase met its geometric condition) or
+        'done failure phase=<P> reason=fallback_timeout intervention_id=<ID>'
+        (a phase hit its time limit -- the sequence STOPS there, it does not
+        advance). The caller treats anything that is not a clean 'done success'
+        as fail-closed."""
         if timeout is None:
             timeout = ec.TELEOP_OUTER_TIMEOUT_S
         self._teleop_done = None
@@ -573,12 +496,12 @@ class ExperimentMonitor(Node):
 
 
 def run_waypoint(nav, mon, label, x, y, yaw, monitor_fn=None):
-    """Send one goToPose, spin until complete, optionally calling monitor_fn()
-    each poll tick. monitor_fn returning True BREAKS this function's own
-    polling loop but does NOT touch the Nav2 goal (blocker #4/#5: neither B
-    nor C may cancel the task around their injection point) -- the goal is
-    left exactly as Nav2 has it; the caller decides what, if anything, to do
-    with it afterwards. Returns (status_str, triggered: bool)."""
+    """Send one goToPose, spin until complete, optionally calling monitor_fn() each
+    poll tick. monitor_fn returning True BREAKS this function's own polling
+    loop but does NOT touch the Nav2 goal (neither B nor C may cancel the task
+    around their injection point) -- the goal is left exactly as Nav2 has it;
+    the caller decides what, if anything, to do with it afterwards. Returns
+    (status_str, triggered: bool)."""
     goal = make_pose(nav, x, y, yaw)
     mon.log(f'waypoint_start {label} target=({x},{y},yaw={yaw:.3f})')
     nav.goToPose(goal)
@@ -591,12 +514,10 @@ def run_waypoint(nav, mon, label, x, y, yaw, monitor_fn=None):
         time.sleep(0.05)
     if triggered:
         status = 'TRIGGERED'
-        # RUNTIME FIX (2026-09-05): goal deliberately left ACTIVE here --
-        # do NOT mark it inactive. blocker #4/#5 (unchanged): neither
-        # Condition B nor C may cancel the task around their injection
-        # point, so mon._nav_goal_active correctly stays True until
-        # whatever the caller does next (a fresh goToPose() via another
-        # run_waypoint() call, or an explicit nav.cancelTask() +
+        # Goal deliberately left ACTIVE here -- do NOT mark it inactive.
+        # This function never cancels the task itself, so mon._nav_goal_active
+        # stays True until whatever the caller does next (a fresh goToPose()
+        # via another run_waypoint() call, or an explicit nav.cancelTask() +
         # mark_nav_goal_inactive()) resolves it.
     else:
         result = nav.getResult()
@@ -611,16 +532,15 @@ def run_waypoint(nav, mon, label, x, y, yaw, monitor_fn=None):
         mon.mark_nav_goal_inactive()
     mon.log(f'waypoint_end {label} status={status}')
 
-    # RUNTIME DIAGNOSTIC (2026-09-05): --stop-after-waypoint. Only ever
-    # fires when that flag was explicitly passed (mon._diagnostic_stop_after
-    # defaults to None) and only on a genuine SUCCEEDED completion of the
-    # NAMED waypoint -- never on a TRIGGERED break (Condition B/C's own
-    # injection points behave exactly as before regardless of this flag).
-    # Raising here, rather than checking in every individual call site,
-    # means the diagnostic works uniformly wherever run_waypoint() is
-    # called from (drive_plain_legs()'s prefix legs, or a condition's own
-    # direct call for its injection/finish leg) with no change to any of
-    # those call sites' own logic.
+    # --stop-after-waypoint. Only ever fires when that flag was explicitly
+    # passed (mon._diagnostic_stop_after defaults to None) and only on a
+    # genuine SUCCEEDED completion of the NAMED waypoint -- never on a
+    # TRIGGERED break (Condition B/C's own injection points behave exactly as
+    # before regardless of this flag). Raising here, rather than checking in
+    # every individual call site, means the diagnostic works uniformly wherever
+    # run_waypoint() is called from (drive_plain_legs()'s prefix legs, or a
+    # condition's own direct call for its injection/finish leg) with no change
+    # to any of those call sites' own logic.
     if (status == 'SUCCEEDED' and mon._diagnostic_stop_after is not None
             and label == mon._diagnostic_stop_after):
         raise _DiagnosticStop(label)
@@ -629,30 +549,27 @@ def run_waypoint(nav, mon, label, x, y, yaw, monitor_fn=None):
 
 
 def _check_headland_alignment(mon, label, expected_yaw):
-    """RUNTIME FIX (2026-09-05, headland alignment guard false failure):
-    bounded settle-and-sample check run immediately after Nav2 reports a
-    headland rotation waypoint SUCCEEDED. The first staged-headland smoke
-    test showed a single TF sample taken the instant SUCCEEDED is reported
-    can disagree with the goal by a hair more than the guard's tolerance
-    (observed: expected_yaw=-1.571, actual_yaw=-1.319, error ~0.252 rad
-    against the old 0.25 rad guard) -- not because the rotation was wrong,
-    but because one sample at one instant is not a settling check. Rather
-    than take one sample against a looser tolerance, this samples
-    repeatedly over a short bounded SIM-TIME window
-    (ec.HEADING_ALIGNMENT_SETTLE_TIMEOUT_S) and accepts the first sample
-    where BOTH: the angular error is within
+    """Bounded settle-and-sample check run immediately after Nav2 reports a headland
+    rotation waypoint SUCCEEDED. The first staged-headland smoke test showed a
+    single TF sample taken the instant SUCCEEDED is reported can disagree with
+    the goal by a hair more than the guard's tolerance (observed:
+    expected_yaw=-1.571, actual_yaw=-1.319, error ~0.252 rad against the old
+    0.25 rad guard) -- not because the rotation was wrong, but because one
+    sample at one instant is not a settling check. Rather than take one sample
+    against a looser tolerance, this samples repeatedly over a short bounded
+    SIM-TIME window (ec.HEADING_ALIGNMENT_SETTLE_TIMEOUT_S) and accepts the
+    first sample where BOTH: the angular error is within
     ec.HEADING_ALIGNMENT_ACCEPT_TOLERANCE (0.30 rad -- independent of and
     deliberately only slightly looser than Nav2's own 0.25 rad
-    yaw_goal_tolerance, itself unchanged), AND the robot's own odometry
-    angular speed is below the existing, already-validated
-    ec.ODOM_ANGULAR_MOVING threshold (i.e. not still visibly rotating) --
-    reusing that threshold rather than inventing a new one for this fix.
-    Times out to headland_alignment_failed, exactly as before, if no
-    sample ever clears both conditions within the window -- this makes the
-    guard robust to sampling timing, it does not weaken what "aligned"
-    means. Returns True/False; always logs expected/first/final yaw,
-    angular error, and settle duration (sim time) for traceability,
-    regardless of outcome."""
+    yaw_goal_tolerance, itself unchanged), AND the robot's own odometry angular
+    speed is below the existing, already-validated ec.ODOM_ANGULAR_MOVING
+    threshold (i.e. not still visibly rotating) -- reusing that threshold
+    rather than inventing a new one for this fix. Times out to
+    headland_alignment_failed, exactly as before, if no sample ever clears both
+    conditions within the window -- this makes the guard robust to sampling
+    timing, it does not weaken what "aligned" means. Returns True/False; always
+    logs expected/first/final yaw, angular error, and settle duration (sim
+    time) for traceability, regardless of outcome."""
     poll = ec.HEADING_ALIGNMENT_POLL_S
     t_start = mon._now()
     deadline = t_start + ec.HEADING_ALIGNMENT_SETTLE_TIMEOUT_S
@@ -669,7 +586,7 @@ def _check_headland_alignment(mon, label, expected_yaw):
                 first_yaw = actual_yaw
             final_yaw, final_error = actual_yaw, error
             heading_ok = error <= ec.HEADING_ALIGNMENT_ACCEPT_TOLERANCE
-            # blocker-style requirement #8: also require the robot is not
+            # Also require the robot is not
             # still visibly rotating at the instant of acceptance, using
             # the existing (already-validated) "moving" threshold rather
             # than a new one invented solely for this check.
@@ -698,14 +615,13 @@ def drive_plain_legs(nav, mon, route, indices):
     (three-aisle redesign requirement: "the route before intervention must
     be identical to Condition A"). Returns (ok, reason).
 
-    RUNTIME FIX (2026-09-05): after a waypoint that experiment_common's
-    ALIGNMENT_CHECKS names as a pure in-place rotation onto a corridor
-    heading, this additionally confirms via tf2 MAP-frame yaw
-    (MapPoseTracker, _check_headland_alignment()) that the robot actually
-    reached and settled onto that heading -- Nav2 reporting the rotation
-    goal SUCCEEDED is not, by itself, trusted as proof the heading is
-    correct before the long corridor leg that follows is allowed to begin.
-    A misaligned (or never-settled) robot fails the trial with
+    After a waypoint that experiment_common's ALIGNMENT_CHECKS names as a pure
+    in-place rotation onto a corridor heading, this additionally confirms via
+    tf2 MAP-frame yaw (MapPoseTracker, _check_headland_alignment()) that the
+    robot actually reached and settled onto that heading -- Nav2 reporting the
+    rotation goal SUCCEEDED is not, by itself, trusted as proof the heading is
+    correct before the long corridor leg that follows is allowed to begin. A
+    misaligned (or never-settled) robot fails the trial with
     'headland_alignment_failed' rather than driving the next leg on a bad
     heading."""
     for i in indices:
@@ -729,46 +645,45 @@ def perform_shutdown_cleanup(nav, mon, trigger_reason):
     completion can still leave a goal active (Condition C's
     gate_close_not_confirmed timeout, see main()).
 
-    RUNTIME SAFETY FIX 2 (2026-09-05): main() now runs with
+    main() now runs with
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO) and its own
-    SIGINT/SIGTERM handlers (_install_signal_handlers()), specifically so
-    this function always runs BEFORE the ROS context is invalidated --
-    previously, rclpy's own default signal handling could tear the context
-    down before this function's rclpy.ok() check ever ran, silently
-    skipping cancellation and the safe stop (exactly the "wheels keep
-    driving" failure the first real smoke test showed). This function
-    itself is unchanged in that respect (it still checks rclpy.ok() and
-    still runs strictly before node destruction / rclpy.shutdown() in
-    every caller) -- the fix is in WHO controls when rclpy.ok() goes False.
+    SIGINT/SIGTERM handlers (_install_signal_handlers()), specifically so this
+    function always runs BEFORE the ROS context is invalidated -- previously,
+    rclpy's own default signal handling could tear the context down before this
+    function's rclpy.ok() check ever ran, silently skipping cancellation and
+    the safe stop (exactly the "wheels keep driving" failure the first real
+    smoke test showed). This function itself is unchanged in that respect (it
+    still checks rclpy.ok() and still runs strictly before node destruction /
+    rclpy.shutdown() in every caller) -- the fix is in WHO controls when
+    rclpy.ok() goes False.
 
-    Idempotent (requirement #5): the first call marks
+    Idempotent: the first call marks
     mon.is_cleanup_done() so ANY later call, from any path, is a logged
     no-op rather than repeating cancellation/stop publishing -- guards
     against multiple call sites (signal, exception, residual-goal check)
     ever overlapping, now or after a future change.
 
-    Condition C scientific validity (requirement #4/#5 of this pass,
-    unchanged from the previous pass): this function is NEVER called from
-    Condition C's own normal measurement flow. The dead-man branch's own
-    unconditional nav.cancelTask() already runs strictly AFTER the safety
-    stop has been fully measured and recorded (blocker #5) and itself
-    clears mon._nav_goal_active there. This function only runs on paths
-    that bypass that flow entirely (a signal/exception mid-trial --
-    already scientifically invalid the moment that happens, regardless of
-    this cleanup -- or the one already-FAIL timeout path where the flow
-    never reaches its own cancel at all), so it can never race with or
-    shortcut an in-progress, otherwise-valid dead-man measurement window.
+    Condition C scientific validity : this function is NEVER called from Condition C's
+    own normal measurement flow. The dead-man branch's own unconditional
+    nav.cancelTask() already runs strictly AFTER the safety stop has been fully
+    measured and recorded and itself clears mon._nav_goal_active there. This
+    function only runs on paths that bypass that flow entirely (a
+    signal/exception mid-trial -- already scientifically invalid the moment
+    that happens, regardless of this cleanup -- or the one already-FAIL timeout
+    path where the flow never reaches its own cancel at all), so it can never
+    race with or shortcut an in-progress, otherwise-valid dead-man measurement
+    window.
 
     A courtesy stop layered on top of existing teardown, not a shutdown
     redesign: does not touch arbitration_node.py or the dead-man timeout.
     Wrapped in one outer try/except so it can never itself raise past its
-    caller (requirement #6/#7: no ExternalShutdownException/"publisher's
+    caller (no ExternalShutdownException/"publisher's
     context is invalid" traceback should ever originate from this
     function) -- every failure inside it is caught and printed, not
     raised. Skips all ROS interaction outright if rclpy is no longer OK to
     publish/call on. Never claims a cancellation was confirmed unless
     nav.isTaskComplete() actually reported it (cleanup_nav_cancel_confirmed
-    vs. cleanup_nav_cancel_timeout, requirement #6)."""
+    vs. cleanup_nav_cancel_timeout)."""
     try:
         if mon.is_cleanup_done():
             print(f'[run_experiment] shutdown_cleanup ({trigger_reason}): '
@@ -831,12 +746,11 @@ def perform_shutdown_cleanup(nav, mon, trigger_reason):
 
 
 def run_intervention(nav, mon, mode_pub, route, iv):
-    """MISSION EXTENSION (2026-09-06): one complete Condition B intervention
-    cycle on iv['monitored_leg'] --
+    """One complete Condition B intervention cycle on iv['monitored_leg'] --
       AUTO approach -> trigger -> AUTO->MANUAL (confirm) -> scripted bypass
       -> MANUAL->AUTO (confirm) -> autonomous resume of the same leg.
     Condition B now runs this TWICE per mission (B1 in Corridor 1, B2 in
-    Corridor 3). The cycle is byte-for-byte the same for every instance; only
+    Corridor 3). The cycle is the same for every instance; only
     the geometry in `iv` (experiment_common.INTERVENTIONS) differs, so the
     two instances are directly comparable and no logic is duplicated.
 
@@ -844,12 +758,11 @@ def run_intervention(nav, mon, mode_pub, route, iv):
     carrying intervention_id -- the analyser attributes every mode/teleop
     event that falls inside the bracket to that instance.
 
-    CONDITION B NAV2 LIFECYCLE FIX (2026-09-06, EXPERIMENT_PROTOCOL.md
-    §24.11): the monitored-leg Nav2 goal is NO LONGER left running under the
-    MANUAL bypass. B_SMOKE_02 showed that leaving it active let Nav2 enter
-    controller/recovery behaviour underneath the scripted teleop, so the
-    later resume was a preemption of an unhealthy task, not a clean new
-    navigation episode. The sequence is now:
+    The monitored-leg Nav2 goal is NO LONGER left running under the MANUAL
+    bypass. Leaving it active once let Nav2 enter
+    controller/recovery behaviour underneath the scripted teleop, so the later
+    resume was a preemption of an unhealthy task, not a clean new navigation
+    episode. The sequence is now:
       trigger -> nav.cancelTask() -> WAIT for isTaskComplete() (bounded,
       ec.NAV_CANCEL_CONFIRM_TIMEOUT_S) -> MANUAL -> scripted bypass ->
       real /teleop_sequence/done -> AUTO -> genuinely fresh resume goToPose().
@@ -859,11 +772,10 @@ def run_intervention(nav, mon, mode_pub, route, iv):
     call cancelTask around an injection point (Condition C's own teardown
     cancel still runs strictly AFTER its measurement, unchanged).
 
-    SCRIPTED-BYPASS FAIL-CLOSED (2026-09-06, EXPERIMENT_PROTOCOL.md §24.12):
     teleop_sequence now ends on the first phase that misses its geometric
-    completion condition ('done failure phase=<P> ...'). Any result that is
-    not a clean 'done success' -> FAIL CLOSED here too: no MANUAL->AUTO, no
-    resume goToPose(); stay MANUAL, safe-stop, return
+    completion condition ('done failure phase=<P> ...'). Any result that is not
+    a clean 'done success' -> FAIL CLOSED here too: no MANUAL->AUTO, no resume
+    goToPose(); stay MANUAL, safe-stop, return
     'teleop_sequence_failed_<phase>'. Only a clean 'done success' proceeds to
     the AUTO hand-back and the fresh resume. Returns (ok, reason)."""
     leg_idx = ec.route_index(route, iv['monitored_leg'])
@@ -888,12 +800,12 @@ def run_intervention(nav, mon, mode_pub, route, iv):
         mon.log(f"intervention_end intervention_id={iv['id']} outcome=FAIL reason={r}")
         return False, r
 
-    # CONDITION B NAV2 LIFECYCLE FIX (2026-09-06): explicitly cancel the
-    # still-ACTIVE monitored-leg goal and CONFIRM the task is terminal
-    # before any MANUAL takeover. Previously the goal was deliberately left
-    # active and the handback goToPose() preempted it -- B_SMOKE_02 showed
-    # that let Nav2 run controller/recovery behaviour underneath the scripted
-    # bypass. FAIL CLOSED if cancellation cannot be confirmed.
+    # Explicitly cancel the still-ACTIVE monitored-leg goal and CONFIRM the
+    # task is terminal before any MANUAL takeover. Previously the goal was
+    # deliberately left active and the handback goToPose() preempted it,
+    # which let Nav2 run controller/recovery behaviour
+    # underneath the scripted bypass. FAIL CLOSED if cancellation cannot be
+    # confirmed.
     t_cancel_req = mon._now()
     mon.log(f"intervention_nav_cancel_requested intervention_id={iv['id']} "
             f"active_goal={label} t_sim={t_cancel_req:.4f} "
@@ -935,13 +847,12 @@ def run_intervention(nav, mon, mode_pub, route, iv):
     mon.set_mode(mode_pub, 'manual')
     teleop_result = mon.run_teleop_sequence(iv=iv)
 
-    # CONDITION B ORCHESTRATION FIX (2026-09-06): FAIL CLOSED. A None result
-    # means /teleop_sequence/done never arrived within the outer deadline --
-    # the scripted bypass may still be driving. Do NOT hand back to AUTO and
-    # do NOT issue the resume goToPose (that overlap is exactly what
-    # contaminated B_SMOKE_01). Stay in MANUAL, run the existing safe-stop /
-    # cleanup path, and fail with a stable reason. Only a clean
-    # 'done success ...' string allows the MANUAL->AUTO hand-back below.
+    # FAIL CLOSED. A None result means /teleop_sequence/done never arrived
+    # within the outer deadline -- the scripted bypass may still be driving. Do
+    # NOT hand back to AUTO and do NOT issue the resume goToPose (that overlap
+    # is exactly what spoiled an early test run). Stay in MANUAL, run the
+    # existing safe-stop / cleanup path, and fail with a stable reason. Only a
+    # clean 'done success ...' string allows the MANUAL->AUTO hand-back below.
     if teleop_result is None:
         r = 'teleop_sequence_outer_timeout'
         mon.log(f"teleop_outer_timeout intervention_id={iv['id']} "
@@ -952,15 +863,14 @@ def run_intervention(nav, mon, mode_pub, route, iv):
                 f"teleop_result=None")
         return False, r
 
-    # SCRIPTED-BYPASS FAIL-CLOSED (2026-09-06, EXPERIMENT_PROTOCOL.md §24.12):
     # teleop_sequence now ENDS the sequence the moment a phase misses its
     # geometric completion condition ('done failure phase=<P>
     # reason=fallback_timeout ...'); it never advances on a fallback timeout.
-    # B_SMOKE_03 showed the old "advance anyway" behaviour drove the robot
-    # into the C1 rock during the later straight-line phases. Anything that is
-    # not a clean 'done success' is FAIL CLOSED here: NO MANUAL->AUTO, NO
-    # resume goToPose(); stay MANUAL, safe-stop via the existing cleanup path.
-    # The failed phase is carried in the stable reason for the B1/B2 bucket.
+    # In a test run the old "advance anyway" behaviour drove the robot into
+    # the C1 rock during the later straight-line phases. Anything that is not a
+    # clean 'done success' is FAIL CLOSED here: NO MANUAL->AUTO, NO resume
+    # goToPose(); stay MANUAL, safe-stop via the existing cleanup path. The
+    # failed phase is carried in the stable reason for the B1/B2 bucket.
     if not teleop_result.startswith('done success'):
         failed_phase = next((tok.split('=', 1)[1] for tok in teleop_result.split()
                              if tok.startswith('phase=')), 'unknown')
@@ -976,11 +886,11 @@ def run_intervention(nav, mon, mode_pub, route, iv):
     mon.set_mode(mode_pub, 'auto')
     time.sleep(0.5)
 
-    # CONDITION B NAV2 LIFECYCLE FIX (2026-09-06): the earlier monitored-leg
-    # goal was already explicitly cancelled and confirmed terminal at the
-    # trigger, so this is a GENUINELY FRESH navigation episode for the leg,
-    # not a preemption of a half-finished / recovering task. Reached only
-    # after a clean 'done success' (every bypass phase met geometrically).
+    # The earlier monitored-leg goal was already explicitly cancelled and
+    # confirmed terminal at the trigger, so this is a GENUINELY FRESH
+    # navigation episode for the leg, not a preemption of a half-finished /
+    # recovering task. Reached only after a clean 'done success' (every bypass
+    # phase met geometrically).
     status2, _ = run_waypoint(nav, mon, label + '_resume', x, y, yaw)
     if status2 != 'SUCCEEDED':
         ok, r = False, f'resume_{status2}'
@@ -992,10 +902,10 @@ def run_intervention(nav, mon, mode_pub, route, iv):
 
 
 def check_home(mon):
-    """MISSION EXTENSION (2026-09-06): RTH verification for Conditions A/B.
-    Mission success is NOT declared until the robot's tf2 MAP-frame pose is
-    within ec.HOME_POSITION_TOLERANCE_M of ec.HOME. Heading at home is not a
-    scientific criterion (no yaw check). Returns (ok, reason)."""
+    """RTH verification for Conditions A/B. Mission success is NOT declared until the
+    robot's tf2 MAP-frame pose is within ec.HOME_POSITION_TOLERANCE_M of
+    ec.HOME. Heading at home is not a scientific criterion (no yaw check).
+    Returns (ok, reason)."""
     p = mon.get_map_pose()
     if p is None:
         mon.log('home_reached map_pose=none error_m=nan')
@@ -1009,7 +919,7 @@ def check_home(mon):
 
 
 # ---------------------------------------------------------------------------
-# SHUTDOWN OWNERSHIP / ORDER (2026-09-06, EXPERIMENT_PROTOCOL.md §24.16)
+# Shutdown order
 # ---------------------------------------------------------------------------
 # This process owns exactly three ROS nodes -- the BasicNavigator (nav), the
 # ExperimentMonitor (mon, spun by mon_exec on mon_thread), and mode_pub_node
@@ -1028,7 +938,7 @@ def check_home(mon):
 # the still-running spin thread touched) were left to be reaped by the
 # interpreter AFTER rclpy.shutdown() had already torn the context down --
 # the "terminate called without an active exception / Aborted (core
-# dumped)" seen AFTER an already-correct SUCCESS RESULT line (B_SMOKE_06).
+# dumped)" seen AFTER an already-correct SUCCESS RESULT line.
 # That is a teardown defect only; it does not affect the scientific result,
 # which is fully logged (trial_end + RESULT) before this runs.
 #
@@ -1098,13 +1008,11 @@ def main():
                           'stop, exit code 3) the instant the waypoint '
                           'named LABEL reports SUCCEEDED, instead of '
                           'continuing the trial. NOT a formal experimental '
-                          'trial result -- see the module docstring and '
-                          'PROJECT_JOURNEY.md.')
+                          'trial result -- see the module docstring.')
     args = ap.parse_args()
 
-    # RUNTIME DIAGNOSTIC (2026-09-05): fail fast on a typo'd label, before
-    # rclpy/Gazebo/Nav2 are even touched -- ec.ROUTE is a plain Python
-    # import, no ROS required to check this.
+    # Fail fast on a typo'd label, before rclpy/Gazebo/Nav2 are even touched --
+    # ec.ROUTE is a plain Python import, no ROS required to check this.
     if args.stop_after_waypoint is not None:
         try:
             ec.route_index(ec.ROUTE, args.stop_after_waypoint)
@@ -1115,15 +1023,14 @@ def main():
                   f'Valid labels: {valid}', file=sys.stderr)
             sys.exit(2)
 
-    # RUNTIME SAFETY FIX 2 (2026-09-05): signal_handler_options=NO disables
-    # rclpy's OWN default SIGINT/SIGTERM handling for this process --
-    # normally rclpy installs a handler that can invalidate the ROS
-    # context (rclpy.ok() -> False) as soon as a signal arrives, which
-    # could happen BEFORE this script's own exception-based cleanup ever
-    # runs. This script now owns that ordering itself: see
+    # signal_handler_options=NO disables rclpy's OWN default SIGINT/SIGTERM
+    # handling for this process -- normally rclpy installs a handler that can
+    # invalidate the ROS context (rclpy.ok() -> False) as soon as a signal
+    # arrives, which could happen BEFORE this script's own exception-based
+    # cleanup ever runs. This script now owns that ordering itself: see
     # _install_signal_handlers() immediately below and _MissionInterrupted
-    # above. This affects only this process/this rclpy Context -- no other
-    # node or process's signal handling changes.
+    # above. This affects only this process/this rclpy Context -- no other node
+    # or process's signal handling changes.
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     _install_signal_handlers()
     nav = BasicNavigator()
@@ -1131,12 +1038,10 @@ def main():
     mon._diagnostic_stop_after = args.stop_after_waypoint
     mon_exec = SingleThreadedExecutor()
     mon_exec.add_node(mon)
-    # SHUTDOWN OWNERSHIP FIX (2026-09-06, EXPERIMENT_PROTOCOL.md §24.16):
-    # retain the spin-thread handle so teardown can mon_exec.shutdown()
-    # and then join() it -- proving nothing is still spinning `mon` when
-    # its node (and the rclpy context) are destroyed. Still a daemon
-    # thread so a genuinely wedged spin can never block process exit
-    # (teardown requirement #9).
+    # Retain the spin-thread handle so teardown can mon_exec.shutdown() and
+    # then join() it -- proving nothing is still spinning `mon` when its node
+    # (and the rclpy context) are destroyed. Still a daemon thread so a
+    # genuinely wedged spin can never block process exit.
     mon_thread = Thread(target=mon_exec.spin, name='mon_exec_spin', daemon=True)
     mon_thread.start()
 
@@ -1146,19 +1051,18 @@ def main():
     route = ec.ROUTE
     outcome, reason = 'UNKNOWN', ''
 
-    # RUNTIME SAFETY FIX 2 (2026-09-05): widened to cover the whole mission
-    # body, including the Nav2-readiness wait and the initial AUTO mode
-    # switch -- previously these ran BEFORE this try block even started,
-    # so a signal arriving during nav.waitUntilNav2Active() (which can
-    # block for a while) propagated straight past all cleanup and the
-    # node-destruction/rclpy.shutdown() finally block entirely. No
-    # experiment logic moved, only which block encloses it.
+    # Widened to cover the whole mission body, including the Nav2-readiness
+    # wait and the initial AUTO mode switch -- previously these ran BEFORE this
+    # try block even started, so a signal arriving during
+    # nav.waitUntilNav2Active() (which can block for a while) propagated
+    # straight past all cleanup and the node-destruction/rclpy.shutdown()
+    # finally block entirely. No experiment logic moved, only which block
+    # encloses it.
     try:
-        # RUNTIME EVENT-TRACE FIX (2026-09-05): the one-shot trial_start must
-        # not be published until the recorder's subscription to
-        # /experiment/event is actually discovered -- otherwise it is lost to
-        # the VOLATILE startup race and the trace has trial_end but no
-        # trial_start (analyser -> UNKNOWN). See ExperimentMonitor.
+        # The one-shot trial_start must not be published until the recorder's
+        # subscription to /experiment/event is actually discovered -- otherwise
+        # it is lost to the VOLATILE startup race and the trace has trial_end
+        # but no trial_start (analyser -> UNKNOWN). See ExperimentMonitor.
         # wait_for_recorder(). A trial with no recorder is unrecordable, so a
         # handshake failure is a loud abort BEFORE trial_start, not a warning.
         rec_ok, rec_detail = mon.wait_for_recorder(timeout=15.0)
@@ -1179,12 +1083,12 @@ def main():
         time.sleep(1.0)
 
         if args.condition == 'reference':
-            # MISSION EXTENSION (2026-09-06): the route now scouts all four
-            # corridors (C1 N, C2 S, C3 N, C4 S) and returns home along the
-            # south headland. drive_plain_legs drives every leg, in order --
-            # this IS the full A reference the other conditions' pre-injection
-            # legs match. Mission success additionally requires RTH: the robot
-            # must actually be back near HOME (check_home).
+            # The route now scouts all four corridors (C1 N, C2 S, C3 N, C4 S)
+            # and returns home along the south headland. drive_plain_legs
+            # drives every leg, in order -- this IS the full A reference the
+            # other conditions' pre-injection legs match. Mission success
+            # additionally requires RTH: the robot must actually be back near
+            # HOME (check_home).
             ok, reason0 = drive_plain_legs(nav, mon, route, range(len(route)))
             if not ok:
                 outcome, reason = 'FAIL', reason0
@@ -1194,15 +1098,14 @@ def main():
                 reason = home_reason
 
         elif args.condition == 'intervention':
-            # MISSION EXTENSION (2026-09-06): TWO intervention instances in
-            # ONE mission -- B1 (Corridor 1) then B2 (Corridor 3), both on a
-            # NORTHBOUND leg so the manoeuvre is identical. Every leg before,
-            # between and after them is driven plain and byte-for-byte
-            # identical to Condition A. Injection legs are found by NAME
-            # (experiment_common.INTERVENTIONS -> route_index), never a
-            # hardcoded index. The state machine re-arms between B1 and B2
-            # automatically: run_intervention() is a fresh call and
-            # teleop_sequence returns to IDLE after each 'done'.
+            # TWO intervention instances in ONE mission -- B1 (Corridor 1) then
+            # B2 (Corridor 3), both on a NORTHBOUND leg so the manoeuvre is
+            # identical. Every leg before, between and after them is driven
+            # plain and byte-for-byte identical to Condition A. Injection legs
+            # are found by NAME (experiment_common.INTERVENTIONS ->
+            # route_index), never a hardcoded index. The state machine re-arms
+            # between B1 and B2 automatically: run_intervention() is a fresh
+            # call and teleop_sequence returns to IDLE after each 'done'.
             prev_idx = 0
             for iv in ec.INTERVENTIONS:
                 leg_idx = ec.route_index(route, iv['monitored_leg'])
@@ -1227,15 +1130,13 @@ def main():
             reason = home_reason
 
         elif args.condition == 'deadman':
-            # RUNTIME FIX (2026-09-05): injection leg found by NAME
-            # (route_index), not a hardcoded integer -- see the
-            # 'intervention' branch above for why. Every leg strictly
-            # before 'corridor2_south_end' (join C1, C1 north, the staged
-            # north-headland lateral move + rotation) is driven plain and
-            # identical to Condition A; the monitored leg is
+            # Injection leg found by NAME (route_index), not a hardcoded
+            # integer -- see the 'intervention' branch above for why. Every leg
+            # strictly before 'corridor2_south_end' (join C1, C1 north, the
+            # staged north-headland lateral move + rotation) is driven plain
+            # and identical to Condition A; the monitored leg is
             # 'corridor2_south_end' itself (Corridor 2 SOUTHBOUND) --
-            # geometrically independent of the Corridor-3 rock (blocker
-            # #13/#14) and on Corridor 1's proven normal-navigation heels.
+            # geometrically independent of the Corridor-3 rock and on Corridor 1's proven normal-navigation heels.
             gate_idx = ec.route_index(route, 'corridor2_south_end')
             ok, reason0 = drive_plain_legs(nav, mon, route, range(0, gate_idx))
             if not ok:
@@ -1243,14 +1144,14 @@ def main():
                 raise _StopTrial
 
             def gate_trigger_ready():
-                # blocker #7/#17: map-position trigger strictly inside the
-                # Corridor-2 centreline band, travelling SOUTH (map_y
-                # decreasing through the trigger value), AND the robot must
-                # already be moving under a genuinely FRESH, non-zero AUTO
-                # command (blocker #14) -- never inject failure into a
-                # naturally stopped/slowing robot, a mid-transition between
-                # legs, or a stream that has already gone stale for some
-                # other reason before we ever touch the gate.
+                # map-position trigger strictly inside the Corridor-2
+                # centreline band, travelling SOUTH (map_y decreasing through
+                # the trigger value), AND the robot must already be moving
+                # under a genuinely FRESH, non-zero AUTO command -- never
+                # inject failure into a naturally stopped/slowing robot, a
+                # mid-transition between legs, or a stream that has already
+                # gone stale for some other reason before we ever touch the
+                # gate.
                 if not mon._have_map_pose:
                     return False
                 on_corridor2 = abs(mon._map_x - ec.GATE_CLOSE_CORRIDOR_X) < ec.GATE_CLOSE_CORRIDOR_X_TOLERANCE
@@ -1279,13 +1180,12 @@ def main():
                 if not confirmed:
                     outcome, reason = 'FAIL', 'gate_close_not_confirmed'
                 else:
-                    # Phase B1-fix3 (blocker #1): require POSITIVE evidence
-                    # the injection actually happened while AUTO -- previously
-                    # this only checked "did not change since close", which
-                    # would have silently passed a trial that was somehow
-                    # already in MANUAL (or any other non-auto state) at the
-                    # moment of closure. mode_at_close must equal 'auto', not
-                    # merely "whatever it was".
+                    # Require POSITIVE evidence the injection actually happened
+                    # while AUTO -- previously this only checked "did not
+                    # change since close", which would have silently passed a
+                    # trial that was somehow already in MANUAL (or any other
+                    # non-auto state) at the moment of closure. mode_at_close
+                    # must equal 'auto', not merely "whatever it was".
                     mode_at_close = mon._mode
                     mon.log(f'mode_at_gate_close_confirmed={mode_at_close}')
                     if mode_at_close != 'auto':
@@ -1314,20 +1214,19 @@ def main():
                         else:
                             outcome, reason = 'FAIL', 'no_safety_stop_observed'
 
-                    # blocker #6: zero-leak invalidates the trial outright,
-                    # regardless of whether a stop was otherwise observed.
+                    # zero-leak invalidates the trial outright, regardless of
+                    # whether a stop was otherwise observed.
                     if mon._leak_after_close:
                         outcome, reason = 'FAIL', 'gate_leak_after_close'
 
-                # Condition C DECISION (unchanged from Phase B1): the trial
+                # The Condition C trial
                 # ends at the confirmed safety stop; no gate reopen, no
                 # recovery attempt. The Nav2 goal is cleaned up ONLY NOW,
-                # strictly after the safety event has been fully measured
-                # and recorded (blocker #5) -- never before or during. This
-                # event is logged so the analyser can independently verify
-                # from the trace (item 13, criterion #10) that the cancel
-                # happened after measurement, rather than trusting the code
-                # structure alone.
+                # strictly after the safety event has been fully measured and
+                # recorded -- never before or during. This event is logged so
+                # the analyser can independently verify from the trace 
+                # that the cancel happened after
+                # measurement, rather than trusting the code structure alone.
                 mon.log('post_measurement_nav2_cancel_requested')
                 try:
                     nav.cancelTask()
@@ -1336,19 +1235,18 @@ def main():
                 finally:
                     mon.mark_nav_goal_inactive()
 
-        # RUNTIME FIX (2026-09-05, second pass): a NORMAL (non-exception)
-        # trial exit can still leave a Nav2 goal active -- e.g. Condition
-        # C's own gate_close_not_confirmed timeout (the trigger fired,
-        # leaving the goal deliberately active per blocker #4/#5, but the
-        # gate never confirmed closed, so the code never reaches its own
-        # explicit post-measurement cancel above and previously just fell
-        # straight out of this try block with the goal still running).
-        # This is a defence-in-depth check for every condition, run once
-        # at the very end of the try block: if anything above leaves
-        # mon.nav_goal_may_be_active() True at this point, clean it up
-        # here rather than trusting every branch above to have done so
-        # itself. Every currently-known normal-completion path already
-        # leaves this False, so this is a no-op except for that one gap.
+        # A NORMAL (non-exception) trial exit can still leave a Nav2 goal
+        # active -- e.g. Condition C's own gate_close_not_confirmed timeout
+        # (the trigger fired, leaving the goal deliberately active,
+        # but the gate never confirmed closed, so the code never reaches
+        # its own explicit post-measurement cancel above and previously just
+        # fell straight out of this try block with the goal still running).
+        # This is a defence-in-depth check for every condition, run once at the
+        # very end of the try block: if anything above leaves
+        # mon.nav_goal_may_be_active() True at this point, clean it up here
+        # rather than trusting every branch above to have done so itself. Every
+        # currently-known normal-completion path already leaves this False, so
+        # this is a no-op except for that one gap.
         if mon.nav_goal_may_be_active():
             perform_shutdown_cleanup(nav, mon, 'post_trial_residual_goal')
 
@@ -1359,18 +1257,17 @@ def main():
         # run_waypoint() calls always clear mon._nav_goal_active on a
         # completed (non-triggered) waypoint -- i.e. no goal is actually
         # active here today -- but cleanup is still run unconditionally as
-        # defence-in-depth (requirement #2/#3) rather than trusting that
+        # defence-in-depth rather than trusting that
         # invariant to hold forever.
         perform_shutdown_cleanup(nav, mon, 'stop_trial_early_failure')
     except _DiagnosticStop as e:
-        # RUNTIME DIAGNOSTIC (2026-09-05): --stop-after-waypoint fired --
-        # only possible if that flag was explicitly passed. outcome is
-        # deliberately neither 'SUCCESS' nor a scientific 'FAIL' reason:
-        # 'DIAGNOSTIC_STOP' with a distinct exit code (3, see the end of
-        # main()) so this can never be mistaken for a formal trial result
-        # by anything checking outcome/exit code. The named waypoint just
-        # reported SUCCEEDED, so run_waypoint() has already cleared
-        # mon._nav_goal_active -- there is nothing to cancel -- but
+        # --stop-after-waypoint fired -- only possible if that flag was
+        # explicitly passed. outcome is deliberately neither 'SUCCESS' nor a
+        # scientific 'FAIL' reason: 'DIAGNOSTIC_STOP' with a distinct exit code
+        # (3, see the end of main()) so this can never be mistaken for a formal
+        # trial result by anything checking outcome/exit code. The named
+        # waypoint just reported SUCCEEDED, so run_waypoint() has already
+        # cleared mon._nav_goal_active -- there is nothing to cancel -- but
         # perform_shutdown_cleanup() still runs to publish the safe zero
         # /cmd_vel_auto command and go through the same, single, already-
         # audited cleanup path everything else in this script uses.
@@ -1387,19 +1284,17 @@ def main():
             pass  # rclpy may already be in a bad state -- logging must never raise here
         perform_shutdown_cleanup(nav, mon, 'diagnostic_stop')
     except (_MissionInterrupted, KeyboardInterrupt, ExternalShutdownException) as e:
-        # RUNTIME SAFETY FIX 2 (2026-09-05): _MissionInterrupted is now the
-        # EXPECTED way a SIGINT/SIGTERM reaches this handler (raised by
-        # this script's own _install_signal_handlers(), with rclpy's
-        # default signal-driven shutdown disabled -- see main()'s
-        # rclpy.init() call). KeyboardInterrupt/ExternalShutdownException
-        # are kept as a defensive fallback in case some other code path
-        # (a library call, a future change) still raises one of rclpy's
-        # own signal-related exceptions -- handled identically, since
-        # either way the trial did not complete normally and the ROS
-        # context is (at this point) still guaranteed valid, which is
-        # exactly what makes the cleanup below actually work (previously,
-        # rclpy's own default handling could invalidate the context BEFORE
-        # this handler ever ran).
+        # _MissionInterrupted is now the EXPECTED way a SIGINT/SIGTERM reaches
+        # this handler (raised by this script's own _install_signal_handlers(),
+        # with rclpy's default signal-driven shutdown disabled -- see main()'s
+        # rclpy.init() call). KeyboardInterrupt/ExternalShutdownException are
+        # kept as a defensive fallback in case some other code path (a library
+        # call, a future change) still raises one of rclpy's own signal-related
+        # exceptions -- handled identically, since either way the trial did not
+        # complete normally and the ROS context is (at this point) still
+        # guaranteed valid, which is exactly what makes the cleanup below
+        # actually work (previously, rclpy's own default handling could
+        # invalidate the context BEFORE this handler ever ran).
         #
         # Requirement #7: a stable, greppable 'signal_interrupt_<NAME>'
         # family -- not 'navigation_failed' or any existing scientific
@@ -1417,15 +1312,14 @@ def main():
             pass  # rclpy may already be mid-shutdown -- logging itself must never raise here
         perform_shutdown_cleanup(nav, mon, f'signal_{signal_name}')
     except Exception as e:
-        # RUNTIME FIX (2026-09-05): previously the ONLY exception handled
-        # here was KeyboardInterrupt -- any other unexpected exception
-        # (a ROS comms error, a bug in this script, anything) propagated
-        # straight past this try/finally with the active Nav2 goal
-        # (mon.nav_goal_may_be_active()) never touched, exactly the same
-        # "wheels keep driving" failure mode as the Ctrl+C case, just
-        # reached a different way. Caught, logged with its full traceback
-        # for diagnosis, recorded as a FAIL outcome (not re-raised, so the
-        # process exits cleanly with outcome/reason for
+        # Previously the ONLY exception handled here was KeyboardInterrupt --
+        # any other unexpected exception (a ROS comms error, a bug in this
+        # script, anything) propagated straight past this try/finally with the
+        # active Nav2 goal (mon.nav_goal_may_be_active()) never touched,
+        # exactly the same "wheels keep driving" failure mode as the Ctrl+C
+        # case, just reached a different way. Caught, logged with its full
+        # traceback for diagnosis, recorded as a FAIL outcome (not re-raised,
+        # so the process exits cleanly with outcome/reason for
         # run_experiment_trials.sh's bookkeeping rather than a bare Python
         # traceback), and cleaned up exactly like the interrupt case.
         outcome, reason = 'FAIL', f'exception_{type(e).__name__}'
@@ -1440,9 +1334,7 @@ def main():
         mon.log(f'trial_end condition={args.condition} trial_id={args.trial_id} '
                 f'outcome={outcome} reason={reason}')
         if outcome == 'DIAGNOSTIC_STOP':
-            # RUNTIME DIAGNOSTIC (2026-09-05): extra, impossible-to-miss
-            # banner ahead of the normal RESULT line -- requirement #5,
-            # "must not be treated as final/pilot data".
+            # Extra, impossible-to-miss banner ahead of the normal RESULT line.
             print('[run_experiment] NOTE: this was a DIAGNOSTIC run '
                   '(--stop-after-waypoint) -- NOT a formal experimental '
                   'trial. Do not feed this into trials_index_v2.csv as a '
@@ -1452,12 +1344,11 @@ def main():
 
         _shutdown_teardown(mon_exec, mon_thread, nav, mon, mode_pub_node)
 
-    # RUNTIME DIAGNOSTIC (2026-09-05): exit code 3 for DIAGNOSTIC_STOP is
-    # deliberately distinct from both 0 (SUCCESS) and 1 (every other/FAIL
-    # outcome) -- see the module docstring's Exit code note. No existing
-    # caller (run_experiment_trials.sh) treats a nonzero, non-1 exit code
-    # as anything but "not a success", so this cannot be misread as a
-    # formal PASS/FAIL either.
+    # Exit code 3 for DIAGNOSTIC_STOP is deliberately distinct from both 0
+    # (SUCCESS) and 1 (every other/FAIL outcome) -- see the module docstring's
+    # Exit code note. No existing caller (run_experiment_trials.sh) treats a
+    # nonzero, non-1 exit code as anything but "not a success", so this cannot
+    # be misread as a formal PASS/FAIL either.
     if outcome == 'SUCCESS':
         sys.exit(0)
     elif outcome == 'DIAGNOSTIC_STOP':

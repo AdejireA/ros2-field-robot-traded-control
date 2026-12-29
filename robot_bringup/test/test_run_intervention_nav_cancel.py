@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-test_run_intervention_nav_cancel.py — focused, ROS-free regression test for
-the CONDITION B NAV2 LIFECYCLE FIX (2026-09-06, EXPERIMENT_PROTOCOL.md
-§24.11) in run_experiment.run_intervention().
+test_run_intervention_nav_cancel.py — tests that a takeover starts only
+after the Nav2 goal has been cancelled.
 
 Exercises run_intervention() with lightweight fakes for the BasicNavigator
 and the ExperimentMonitor so the branch logic can be checked without Gazebo,

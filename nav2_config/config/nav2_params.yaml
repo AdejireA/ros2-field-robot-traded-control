@@ -4,7 +4,8 @@
 # Two localisation modes are provided (selected in navigation.launch.py):
 #   use_slam:=true  — online SLAM with slam_toolbox (no prior map needed)
 #   use_slam:=false — a saved map + a static map->odom transform fixed to the
-#                      known spawn pose (default) — not AMCL, see navigation.launch.py
+#                      known spawn pose, or AMCL with experiment:=true (see
+#                      navigation.launch.py)
 #
 # Nav2 output (controller → velocity_smoother) is remapped in the launch file
 # from /cmd_vel → /cmd_vel_auto so the arbitration node can route it.
@@ -13,19 +14,10 @@
 #  AMCL — Adaptive Monte Carlo Localisation
 # ═══════════════════════════════════════════════════════════
 #
-# RUNTIME LOCALIZATION FIX (2026-09-05): this block was already present in
-# the file (a leftover from before the pivot to a static map->odom
-# transform — see README.md's "no AMCL" limitation note) but was never
-# actually launched; navigation.launch.py never started an amcl node. It
-# is now launched for experiment:=true only (Phase B) — see that launch
-# file's docstring. experiment:=false (the original 60-trial evaluation)
-# is unaffected: it still uses the static map->odom transform, and this
-# block is simply never brought up for that mode. Only two parameters were
-# ADDED here (set_initial_pose/always_reset_initial_pose/initial_pose,
-# just below) to seed AMCL's particle filter at the known simulation spawn
-# pose -- every other value below is unchanged from what was already on
-# disk, a reasonable stock AMCL configuration for a single simulated
-# TurtleBot3, not newly authored for this fix.
+# Used only with experiment:=true. With experiment:=false (the default, used by
+# full_system.launch.py) a fixed map->odom transform is published instead and
+# this block is not loaded; see navigation.launch.py. The initial pose below
+# seeds the particle filter at the known simulation spawn pose.
 amcl:
   ros__parameters:
     use_sim_time: true
@@ -66,19 +58,16 @@ amcl:
     z_rand: 0.5
     z_short: 0.05
     scan_topic: scan
-    # RUNTIME LOCALIZATION FIX (2026-09-05): seed AMCL's particle filter
-    # directly at the known simulation spawn pose (farm_world/worlds/farm.sdf's
-    # robot spawn — the SAME (x, y, yaw) the static_transform_publisher this
-    # replaces (experiment:=false path) was already hardcoded to), rather
-    # than requiring a manually-published /initialpose or leaving AMCL to
-    # global-localise from a uniform particle spread (slow, and can
-    # converge on the wrong one of the farm's repeated corridor rows).
-    # always_reset_initial_pose=true: Phase B's own S1 "full relaunch
-    # between every trial" design (EXPERIMENT_PROTOCOL.md §13) means each
-    # trial is a fresh amcl process — this stops it from ever loading and
-    # reusing a *saved* pose from ~/.ros between separate launches, which
-    # would silently break the "every trial starts at the same known pose"
-    # assumption reset_trial.py's readiness check depends on.
+    # Seed AMCL's particle filter directly at the known simulation spawn pose
+    # (farm_world/worlds/farm.sdf's robot spawn — the SAME (x, y, yaw) the
+    # static_transform_publisher this replaces (experiment:=false path) was
+    # already hardcoded to), rather than requiring a manually-published
+    # /initialpose or leaving AMCL to global-localise from a uniform particle
+    # spread (slow, and can converge on the wrong one of the farm's repeated
+    # corridor rows). always_reset_initial_pose=true: the stack is relaunched
+    # for every trial, and this stops AMCL from loading a pose saved in ~/.ros
+    # by an earlier launch, so every trial starts from the same known pose
+    # (which reset_trial.py checks).
     set_initial_pose: true
     always_reset_initial_pose: true
     initial_pose:

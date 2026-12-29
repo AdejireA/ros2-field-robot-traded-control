@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-test_run_experiment_teardown.py -- focused tests for the RUNTIME SHUTDOWN /
-CORE-DUMP FIX (2026-09-06, EXPERIMENT_PROTOCOL.md §24.16).
+test_run_experiment_teardown.py -- tests for the shutdown order.
 
 Exercises run_experiment._shutdown_teardown() with fakes and proves the
 teardown ownership / order contract:
@@ -160,7 +159,7 @@ def main():
     test_thread_join_timeout_is_deterministic()
     test_destroy_failure_does_not_abort_rest()
     test_rclpy_not_ok_skips_shutdown()
-    print('All §24.16 teardown-order checks PASSED.')
+    print('All teardown-order checks PASSED.')
 
 
 if __name__ == '__main__':

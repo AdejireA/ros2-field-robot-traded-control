@@ -1,86 +1,28 @@
 #!/usr/bin/env python3
 """
-Scripted SLAM-coverage driver — v4, relative-pose-checked.
+Drive the robot around the field while SLAM Toolbox builds a map.
 
-Root-cause fix vs v3: v3 polled live map->base_link TF and compared it
-directly against absolute Gazebo WORLD-frame constants (WALL_Y=12.0,
-AISLES x-positions, etc.) — e.g. drive_until('y', 10.0) meant "stop when
-map-frame y reaches 10.0". That's wrong. slam_toolbox defines the map
-frame's origin as wherever the robot is standing the moment SLAM
-activates, with identity rotation (yaw=0) at that pose — NOT wherever
-Gazebo's world origin is. Confirmed live: `tf2_echo map base_link`
-reports (0, 0, 0.12), yaw 0 at startup, while the robot's real spawn in
-farm.sdf/scout_mission.py's SPAWN constant is (-9.5, -10.0), yaw 90 deg.
-Two different coordinate systems. Every v3 leg would have stopped after
-a few meters of LOCAL-frame travel instead of the real ~18-20m needed to
-reach the actual field boundary — silently undercovering the field
-without ever erroring, since nothing in v3 could tell the difference
-between "reached the wall" and "reached local y=10 a few meters from
-spawn".
+slam_toolbox puts the origin of the map frame where the robot stands when SLAM
+starts, with zero yaw. That is not Gazebo's world origin, so the live map pose
+cannot be compared with world coordinates such as the wall positions. Every leg
+is therefore measured relative to where it started:
+  - turn_relative(delta_deg) turns until the yaw has changed by delta_deg.
+  - drive_relative(distance_m) drives until the robot has moved distance_m.
 
-v4 never compares live pose to a world-frame constant. Every leg is
-still pose-checked and self-correcting — it still polls real map-frame
-pose every tick and still measures real, physical progress — it just
-measures that progress RELATIVE to where the leg itself started, not
-against an absolute target expressed in a frame the local pose can't be
-compared to:
-  - turn_relative(delta_deg): capture current live yaw at call time,
-    target = that + delta_deg, then turn (poll/correct) until reached.
-  - drive_relative(distance_m): capture live (x, y) at call time, then
-    poll pose every tick and stop once Euclidean distance traveled from
-    that snapshot >= distance_m (within POSITION_TOLERANCE).
+The leg lengths come from the field geometry and the spawn pose in farm.sdf. A
+planned pose (_plan_x, _plan_y, _plan_yaw) starts at that spawn and is advanced
+by each commanded move. The robot must therefore still be at the spawn pose
+when the script starts; otherwise the distances are wrong.
 
-The actual metres/degrees each leg needs are still derived from the real
-field geometry (WALL_X/WALL_Y/PERIMETER_INSET, AISLES, Y_SOUTH/Y_NORTH,
-and the known real-world SPAWN pose from farm.sdf) — those numbers are
-still valid MEASUREMENTS of the real world, they're just no longer used
-as targets to compare local-frame pose against. Instead this file keeps
-an internal "planned pose" bookkeeping trail (self._plan_x/_plan_y/
-_plan_yaw), seeded from the known real spawn and advanced by each
-commanded delta, purely so the existing decision logic (turn-direction-
-by-comparison, nearest-aisle-first selection, N/S alternation) keeps
-working exactly as before with no changes to its structure — only the
-underlying motion primitives changed.
-
-Caveat this reintroduces, worth knowing: v3 was deliberately spawn-
-agnostic (read whatever pose TF gave it, no hardcoded assumption). v4
-can't be — without a world-frame reference there is no way to compute
-correct real-world leg distances except by assuming the robot is
-actually at the known SPAWN_X/SPAWN_Y/SPAWN_YAW_DEG when stage_perimeter()
-starts. If this script is ever launched after the robot has already
-been driven around post-SLAM-activation (rather than immediately after
-launch), the computed distances will be wrong. This is a real, inherent
-limitation of relative-only tracking during initial mapping, not an
-oversight.
-
-sanity_check_pose() is reframed the same way: it can no longer compare
-raw (x, y) to world-frame wall bounds (meaningless in local frame), so
-it now tracks CUMULATIVE distance traveled (odometer-style, summed tick
-by tick) from the first pose logged at startup, and flags if that ever
-wildly exceeds what the full planned path should cover. The real planned
-total is ~169m (perimeter ~77m + aisles ~92m, both computed below from
-the same known geometry) — the ceiling is set with real margin above
-that, not a guess. It also still flags a single implausibly large
-tick-to-tick jump (>1m between two consecutive ~0.1s polls implies
->10m/s, physically impossible for this robot) — this is a closer match
-to the previously-documented map->odom jump failure mode (a discrete,
-frozen, large excursion) than the cumulative check alone, and costs
-almost nothing to add.
-
-The very first pose is still logged at startup — still useful to confirm
-TF is alive — but it's expected to read close to (0, 0, 0), not the real
-spawn (-9.5, -10.0). That's correct map-frame behaviour, not a bug.
+sanity_check_pose() tracks the total distance travelled and flags a total far
+above the planned path (about 169 m) or a jump of more than 1 m between two
+polls. The first logged pose should be close to (0, 0, 0), not the spawn.
 
 Stages:
-  1. PERIMETER — from the known real spawn: face north (a no-op turn —
-     the robot already faces north at spawn), drive to near the north
-     wall; face east, drive to near the east wall; face south, drive to
-     near the south wall; face west, drive back toward the starting x.
-     Checks real /map coverage against all 4 walls after.
-  2. AISLES — serpentine across the 4 inter-row gap centerlines (x =
-     -6,-2,2,6), alternating north/south direction, with a short lateral
-     pose-checked shift between each. Starts from whichever aisle is
-     nearest the planned current position and sweeps outward.
+  1. Perimeter: around the inside of the four walls, then a check that /map
+     covers all four.
+  2. Aisles: a serpentine along the four corridors (x = -6, -2, 2, 6),
+     starting with the nearest.
 
 Run with SLAM mode already up (full_system.launch.py use_slam:=true) and
 mode set to 'manual' (cmd_vel_teleop only reaches the robot in manual mode).
@@ -111,8 +53,7 @@ WALL_X = 11.0
 WALL_Y = 12.0
 PERIMETER_INSET = 2.0
 
-# Known real-world spawn pose (from farm.sdf's robot <pose> and
-# scout_mission.py's SPAWN constant) — used ONLY to precompute each leg's
+# Known spawn pose (from farm.sdf's robot <pose>) — used ONLY to precompute each leg's
 # real-world distance/turn amount below. NEVER compared against live TF:
 # slam_toolbox's map frame starts at (0,0,0)/yaw=0 wherever the robot
 # happens to be when SLAM activates, regardless of these numbers.

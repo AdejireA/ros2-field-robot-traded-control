@@ -5,17 +5,16 @@ trials_index_v2.csv (FINAL DATA-INDEX RECONCILIATION pass).
 
 Motivation
 ----------
-run_experiment_trials.sh records a trial's RUNTIME outcome the moment the
-trial process exits (runtime_status=SUCCESS means "run_experiment.py exited
-0" — i.e. every live, in-trial check it enforces passed). That is NOT the
-same claim as "this trial is scientifically valid" — analyse_experiment.py's
-OFFLINE causal-chain / collision-aware checks (auto_retention_proven(),
+run_experiment_trials.sh records a trial's RUNTIME outcome the moment the trial
+process exits (runtime_status=SUCCESS means "run_experiment.py exited 0" — i.e.
+every live, in-trial check it enforces passed). That is NOT the same claim as
+"this trial is scientifically valid" — analyse_experiment.py's OFFLINE
+causal-chain / collision-aware checks (auto_retention_proven(),
 analyse_collision(), the 10-point Condition C chain, Condition B's
 collision-aware success gate) can still find, after the fact, that a
 runtime-SUCCESS trial should not count as a scientific pass (e.g.
 timeout_not_observed, safety_zero_not_observed, invalid_event_order,
-auto_retention_not_proven, robot_rock_collision, collision_sensor_unavailable
-— see EXPERIMENT_PROTOCOL.md §8/§13).
+auto_retention_not_proven, robot_rock_collision, collision_sensor_unavailable).
 
 Both verdicts are kept, permanently, as two separate columns
 (runtime_status, scientific_status) — this script never overwrites
@@ -57,8 +56,7 @@ trials_index_v2.csv columns (see INDEX_V2_HEADER):
 
 failure_reason / raw_reason semantics (unchanged column names, reconciled
 meaning): if runtime_status != SUCCESS, these hold whatever
-run_experiment_trials.sh's map_failure_reason() derived at trial-exit time,
-exactly as before this pass. If runtime_status == SUCCESS and
+run_experiment_trials.sh's map_failure_reason() derived at trial-exit time. If runtime_status == SUCCESS and
 scientific_status becomes FAIL, these are filled in with the offline
 scientific failure reason (failure_reason = the stable-vocabulary primary
 reason, raw_reason = the full untruncated detail, e.g. the complete
@@ -66,15 +64,11 @@ causal_chain fail-reason list for Condition C) -- a runtime-SUCCESS row's
 failure_reason/raw_reason are otherwise blank, so this never clobbers a
 runtime-time value with a different meaning.
 
-Old-schema safety (blocker: "FINAL DATA-INDEX RECONCILIATION" item 5/6):
-this script NEVER appends to or rewrites a CSV whose header does not
-exactly match INDEX_V2_HEADER. See ensure_v2_index_path() / validate_v2_header().
-The pre-existing trials_index.csv (schema:
-attempt_id,condition,trial_num,attempt_num,status,exit_code,failure_reason,
-raw_reason,event_csv,log_file,started_at -- Phase B1-fix3, no runtime/
-scientific split) is a DIFFERENT, incompatible schema; it is left
-completely untouched by this script and by run_experiment_trials.sh, which
-now targets trials_index_v2.csv instead.
+Old-schema safety: this script never appends to or rewrites a CSV whose header
+does not exactly match INDEX_V2_HEADER. See ensure_v2_index_path() and
+validate_v2_header(). The older trials_index.csv has no runtime/scientific
+split and is left untouched; run_experiment_trials.sh writes
+trials_index_v2.csv.
 
 Usage:
   python3 reconcile_trial_index.py <trials_index_v2.csv>

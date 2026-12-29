@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # test_header_match.sh — synthetic test for header_match.sh's
-# header_matches() (RUNTIME SMOKE BUG 4: CRLF-vs-LF header comparison).
+# header_matches() (CRLF-vs-LF header comparison).
 #
 # No ROS, no simulation, no trial run -- pure string comparison, same
 # offline-testing discipline as test_reconcile_trial_index.py.

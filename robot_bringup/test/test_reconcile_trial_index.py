@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """
 test_reconcile_trial_index.py — synthetic smoke test for
-reconcile_trial_index.py (FINAL DATA-INDEX RECONCILIATION pass).
+reconcile_trial_index.py.
 
 Hand-builds event-trace CSVs in the same flat schema experiment_recorder.py
-writes (sample_id, sim_t, wall_t, topic, field, value, header_stamp,
-frame_id, child_frame_id) — exactly the offline-testing methodology already
-used for analyse_experiment.py (no ROS runtime involved; see
-PROJECT_JOURNEY.md). NOT a pilot or trial run.
+writes (sample_id, sim_t, wall_t, topic, field, value, header_stamp, frame_id,
+child_frame_id) — exactly the offline-testing methodology already used for
+analyse_experiment.py (no ROS runtime involved). NOT a pilot or trial run.
 
-Covers the six cases (A-F) the FINAL DATA-INDEX RECONCILIATION instruction
-asks for by name:
+Covers six cases:
   A. runtime SUCCESS + scientific SUCCESS -> final scientific_status PASS.
   B. runtime SUCCESS + scientific FAIL(timeout_not_observed) ->
      runtime_status stays SUCCESS, scientific_status becomes FAIL, the
@@ -101,9 +99,9 @@ def build_deadman_trace_timeout_not_observed(path):
 
 
 def build_reference_trace_pass(path):
-    # MISSION EXTENSION (2026-09-06): a passing Condition A trace now also
-    # needs C4 completion + RTH (final `home` waypoint + `home_reached`
-    # within tolerance) -- analyse_condition_a requires all of these.
+    # A passing Condition A trace now also needs C4 completion + RTH (final
+    # `home` waypoint + `home_reached` within tolerance) -- analyse_condition_a
+    # requires all of these.
     rows = [
         ev(1, 0.0, '/experiment/event', 'value', 'trial_start condition=reference'),
         ev(2, 0.0, '/experiment/event', 'value', 'waypoint_start label=corridor1_join'),

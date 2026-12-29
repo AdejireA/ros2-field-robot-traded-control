@@ -1,27 +1,22 @@
 #!/bin/bash
 #
-# Trial runner for the Phase B redesigned experiment (run_experiment.py).
-# Full-stack relaunch between every trial — the S1 reset strategy chosen in
-# EXPERIMENT_REDESIGN.md §9.4 / EXPERIMENT_PROTOCOL.md §12.
-#
-# Unlike run_trials.sh, EVERY ATTEMPT (not just the final outcome) is
-# appended to trials_index_v2.csv — a failed attempt is never silently
-# discarded (Phase B0/B1 instruction). Readiness is checked with
+# Trial runner for the Condition A/B/C experiment (run_experiment.py).
+# The full stack is relaunched for every trial. Every attempt, successful or
+# not, is appended to trials_index_v2.csv. Readiness is checked with
 # reset_trial.py (waits for actual subsystem state), not a fixed sleep.
 #
 # trials_index_v2.csv keeps runtime_status (this script's own live verdict)
 # and scientific_status (reconcile_trial_index.py's offline-analyser
 # verdict, run automatically after every attempt) as two SEPARATE columns
 # — a runtime SUCCESS can still end up scientific_status=FAIL. See
-# reconcile_trial_index.py and EXPERIMENT_PROTOCOL.md for the distinction.
+# reconcile_trial_index.py for the distinction.
 #
 # Usage:
 #   ./run_experiment_trials.sh <condition> <start> <end> [output_subdir]
 #   condition:      reference | intervention | deadman
 #   output_subdir:  pilots/<name>  or  final   (relative to experiment_output/)
 #
-# Pilot examples (see EXPERIMENT_PROTOCOL.md §12 — DO NOT run 30x3 final
-# trials without an explicit instruction to do so):
+# Pilot examples:
 #   ./run_experiment_trials.sh reference    1 3 pilots/p7_reference
 #   ./run_experiment_trials.sh deadman      1 5 pilots/p4_deadman
 #   ./run_experiment_trials.sh intervention 1 5 pilots/p5_intervention
@@ -52,24 +47,19 @@ source "$REPO/robot_bringup/scripts/header_match.sh"
 OUT_ROOT="$HOME/ros2_ws/experiment_output/$OUT_SUBDIR"
 EVENTS_DIR="$OUT_ROOT/events"
 LOGS_DIR="$OUT_ROOT/logs"
-# FINAL DATA-INDEX RECONCILIATION: this is a NEW, versioned schema (adds
-# runtime_status/scientific_status/analysis_complete -- see
-# reconcile_trial_index.py) and is INCOMPATIBLE with the older
-# trials_index.csv (status/exit_code/failure_reason/... only, Phase
-# B1-fix3). Per instruction, an incompatible schema change gets a clearly
-# versioned new file rather than migrated/appended-to in place; any
-# trials_index.csv from earlier runs is left completely untouched.
+# Versioned index with separate runtime_status and scientific_status columns
+# (see reconcile_trial_index.py). It is incompatible with the older
+# trials_index.csv, which is left untouched.
 INDEX_CSV="$HOME/ros2_ws/experiment_output/trials_index_v2.csv"
 INDEX_V2_HEADER="attempt_id,condition,trial_num,attempt_num,runtime_status,scientific_status,analysis_complete,exit_code,failure_reason,raw_reason,event_csv,log_file,started_at"
-# MISSION EXTENSION (2026-09-06): the route grew from 3 corridors (stop at
-# C3 north) to a full 4-corridor serpentine scout + RTH -- ~117 m of driving
-# vs. ~55 m before, and Condition B now runs TWO interventions. At
-# nav2_params.yaml's max_vel_x 0.35 m/s (realistically ~0.25 m/s average
-# with accel/decel/turns/alignment settles) a full A/B mission is ~8-11 min
-# of sim time, longer in wall-clock if RTF < 1. TRIAL_TIMEOUT raised 300 ->
-# 1200 s so a legitimately-completing full mission is not killed as a
-# timeout. Condition C still stops at its Corridor-2 measurement (~2 min)
-# and is unaffected by the larger cap.
+# The route grew from 3 corridors (stop at C3 north) to a full 4-corridor
+# serpentine scout + RTH -- ~117 m of driving vs. ~55 m before, and Condition B
+# now runs TWO interventions. At nav2_params.yaml's max_vel_x 0.35 m/s
+# (realistically ~0.25 m/s average with accel/decel/turns/alignment settles) a
+# full A/B mission is ~8-11 min of sim time, longer in wall-clock if RTF < 1.
+# TRIAL_TIMEOUT raised 300 -> 1200 s so a legitimately-completing full mission
+# is not killed as a timeout. Condition C still stops at its Corridor-2
+# measurement (~2 min) and is unaffected by the larger cap.
 TRIAL_TIMEOUT=1200
 LAUNCH_TIMEOUT=120
 READY_TIMEOUT=90
@@ -105,27 +95,27 @@ append_index_row() {
     python3 "$RECONCILE_SCRIPT" "$INDEX_CSV"
 }
 
-# Stable failure_reason vocabulary (blocker #7). Maps whatever specific
-# reason string reset_trial.py/run_experiment.py actually produced onto one
-# of these buckets for cross-trial aggregation; the exact detail is never
-# discarded (kept verbatim in raw_reason). NOTE: run_experiment.py's own
-# live exit code never emits robot_rock_collision/collision_sensor_unavailable
-# itself (it doesn't watch the contact topic) -- those two only appear as
-# analyse_experiment.py's offline `scientific_failure_reason` for Condition B
-# (see EXPERIMENT_PROTOCOL.md); they are listed here so the vocabulary is
-# consistent end-to-end and so this mapping is a no-op if that ever changes.
+# Stable failure_reason vocabulary. Maps whatever specific reason string
+# reset_trial.py/run_experiment.py actually produced onto one of these buckets
+# for cross-trial aggregation; the exact detail is never discarded (kept
+# verbatim in raw_reason). NOTE: run_experiment.py's own live exit code never
+# emits robot_rock_collision/collision_sensor_unavailable itself (it doesn't
+# watch the contact topic) -- those two only appear as analyse_experiment.py's
+# offline `scientific_failure_reason` for Condition B; they are listed here so
+# the vocabulary is consistent end-to-end and so this mapping is a no-op if
+# that ever changes.
 map_failure_reason() {
     local raw="$1"
     case "$raw" in
         "") echo "" ;;
-        # RUNTIME READINESS HARDENING (2026-09-05): reset_trial.py's AMCL
-        # readiness checks are named POSITIVELY (amcl_active, ...) like every
-        # other check in that file, but the failure-reason vocabulary here is
-        # deliberately phrased as the negative condition that caused the
-        # failure -- amcl_not_active, localization_stale,
-        # initial_pose_position_mismatch, initial_pose_heading_mismatch,
-        # map_to_odom_missing -- so a reader of trials_index_v2.csv sees what
-        # actually went wrong, not just which internal check's name it was.
+        # reset_trial.py's AMCL readiness checks are named POSITIVELY
+        # (amcl_active, ...) like every other check in that file, but the
+        # failure-reason vocabulary here is deliberately phrased as the
+        # negative condition that caused the failure -- amcl_not_active,
+        # localization_stale, initial_pose_position_mismatch,
+        # initial_pose_heading_mismatch, map_to_odom_missing -- so a reader of
+        # trials_index_v2.csv sees what actually went wrong, not just which
+        # internal check's name it was.
         amcl_active) echo "amcl_not_active" ;;
         amcl_nomotion_service_available) echo "amcl_nomotion_service_unavailable" ;;
         amcl_nomotion_update_ok) echo "amcl_nomotion_update_failed" ;;
@@ -135,18 +125,17 @@ map_failure_reason() {
         map_to_odom_transform_present) echo "map_to_odom_missing" ;;
         no_competing_static_map_to_odom) echo "competing_map_to_odom_publisher" ;;
         rock_absent_as_expected|rock_contact_bridge_up|rock_spawn_confirmed) echo "rock_spawn_failed" ;;
-        # MISSION EXTENSION (2026-09-06): two Condition B rocks -> per-rock readiness keys
+        # Two Condition B rocks -> per-rock readiness keys
         rock_c1_contact_bridge_up|rock_c3_contact_bridge_up|rock_c1_spawn_confirmed|rock_c3_spawn_confirmed) echo "rock_spawn_failed" ;;
-        # MISSION EXTENSION (2026-09-06): RTH failure family
+        # RTH failure family
         home_position_mismatch) echo "home_position_mismatch" ;;
         waypoint_rth_*|waypoint_home_*|rth_incomplete|rth_failed) echo "rth_waypoint_failed" ;;
         # per-instance B1_/B2_ prefixes (run_experiment.py) -- specific first
         B1_resume_*|B2_resume_*) echo "auto_recovery_failed" ;;
         B1_trigger_never_fired_*|B2_trigger_never_fired_*) echo "navigation_failed" ;;
-        # CONDITION B NAV2 LIFECYCLE FIX (2026-09-06): monitored-leg goal
-        # cancellation could not be confirmed at the trigger -> fail closed
-        # before any MANUAL takeover. An orchestration failure, not a manual
-        # or autonomous manoeuvre failure.
+        # monitored-leg goal cancellation could not be confirmed at the trigger
+        # -> fail closed before any MANUAL takeover. An orchestration failure,
+        # not a manual or autonomous manoeuvre failure.
         B1_nav_cancel_timeout|B2_nav_cancel_timeout) echo "nav_cancel_timeout" ;;
         B1_teleop_sequence_outer_timeout|B2_teleop_sequence_outer_timeout) echo "teleop_sequence_outer_timeout" ;;
         B1_teleop_sequence_*|B2_teleop_sequence_*) echo "manual_bypass_failed" ;;
@@ -167,7 +156,6 @@ map_failure_reason() {
         resume_*) echo "auto_recovery_failed" ;;
         waypoint_*|gate_trigger_never_fired_*|trigger_never_fired_*) echo "navigation_failed" ;;
         map_fingerprint_available|correct_map_loaded) echo "map_fingerprint_unavailable" ;;
-        # CONDITION B TELEOP COMMAND-AUTHORITY FIX (2026-09-06, §24.14):
         # scripted-teleop readiness family -- teleop_sequence must be the sole
         # /cmd_vel_teleop publisher and keyboard_teleop must be absent.
         teleop_sequence_up|teleop_sequence_idle|keyboard_teleop_absent|teleop_exclusive_publisher) echo "scripted_teleop_not_exclusive" ;;
@@ -184,26 +172,24 @@ csv_safe() {
     echo "$1" | tr ',' ';' | tr -d '"'
 }
 
-# RUNTIME SMOKE BUG (2026-09-05, first real Condition A attempt): "run_experiment"
-# is a substring of THIS SCRIPT's own filename, run_experiment_trials.sh --
-# pkill -f "run_experiment" therefore matched this runner's own command line
-# and killed it before launch/readiness ever ran. Fixed by using the specific
-# pattern "scripts/run_experiment\.py" below, which matches the actual live
-# process (run_experiment_trials.sh always invokes it as
-# "python3 <repo>/robot_bringup/scripts/run_experiment.py ...", see RUN_SCRIPT
-# above) but cannot match "scripts/run_experiment_trials.sh" (no literal
-# ".py" immediately follows "run_experiment" there -- see the self-audit
-# below). Every other PROC_LIST entry was re-checked against this runner's
-# own command line and confirmed NOT to be a substring of it.
-# URGENT BATCH RUNNER HARD-CLEAN PATCH (2026-09-07): the process families
-# below mirror the operator's manual hard-clean sequence that has repeatedly
-# recovered a wedged stack between smoke runs (a leftover Nav2/AMCL or Gazebo
-# process makes the next attempt see "Detected jump back in time. Clearing TF
-# buffer." and fail readiness with tf_map_to_base_link). run_experiment.py
-# and reset_trial.py are matched by their SPECIFIC "scripts/<name>\.py"
-# pattern (never bare "run_experiment", which is a substring of THIS script's
-# own name -- see the 2026-09-05 self-kill bug above); "ros2 launch" is
-# handled separately in kill_all() so self-exclusion applies.
+# "run_experiment" is a substring of THIS SCRIPT's own filename,
+# run_experiment_trials.sh -- pkill -f "run_experiment" therefore matched this
+# runner's own command line and killed it before launch/readiness ever ran. Fixed
+# by using the specific pattern "scripts/run_experiment\.py" below, which matches
+# the actual live process (run_experiment_trials.sh always invokes it as "python3
+# <repo>/robot_bringup/scripts/run_experiment.py ...", see RUN_SCRIPT above) but
+# cannot match "scripts/run_experiment_trials.sh" (no literal ".py" immediately
+# follows "run_experiment" there -- see the self-audit below). Every other
+# PROC_LIST entry was re-checked against this runner's own command line and
+# confirmed NOT to be a substring of it. The process families below mirror the
+# operator's manual hard-clean sequence that has repeatedly recovered a wedged
+# stack between smoke runs (a leftover Nav2/AMCL or Gazebo process makes the next
+# attempt see "Detected jump back in time. Clearing TF buffer." and fail readiness
+# with tf_map_to_base_link). run_experiment.py and reset_trial.py are matched by
+# their SPECIFIC "scripts/<name>\.py" pattern (never bare "run_experiment", which
+# is a substring of THIS script's own name -- see the note
+# above); "ros2 launch" is handled separately in kill_all() so self-exclusion
+# applies.
 PROC_LIST=("gz sim" "gz-sim" "ruby.*gz" "gzserver" "gzclient" "rviz2" "nav2"
            "parameter_bridge" "ros_gz" "amcl" "bt_navigator"
            "controller_server" "planner_server" "map_server" "lifecycle_manager"
@@ -232,13 +218,12 @@ safe_pkill() {
     fi
 }
 
-# URGENT BATCH RUNNER HARD-CLEAN PATCH (2026-09-07): every attempt now starts
-# from the operator's proven hard-clean baseline -- SIGKILL (not SIGTERM) the
-# whole process family straight away, then restart the ROS 2 daemon so the
-# next `ros2 node list` / discovery starts from a clean graph. This does NOT
-# redesign process handling: it still goes through safe_pkill() (which always
-# excludes $$ and $PPID -- see above), and "ros2 launch" is still killed
-# separately so it can never match this runner.
+# Every attempt now starts from the operator's proven hard-clean baseline --
+# SIGKILL (not SIGTERM) the whole process family straight away, then restart
+# the ROS 2 daemon so the next `ros2 node list` / discovery starts from a clean
+# graph. This does NOT redesign process handling: it still goes through
+# safe_pkill() (which always excludes $$ and $PPID -- see above), and "ros2
+# launch" is still killed separately so it can never match this runner.
 kill_all() {
     # 1. SIGKILL all ROS/Gazebo experiment processes (matches the operator's
     #    `pkill -9 -f ...` sequence).
@@ -279,10 +264,9 @@ kill_all() {
     fi
 }
 
-# Phase B1-fix blocker #13 + HARD-CLEAN PATCH (2026-09-07): confirm the hard
-# clean above actually left nothing from the critical ROS/Gazebo families
-# running before the next attempt launches a fresh stack on top of it.
-# Returns non-zero (and prints every survivor) rather than silently
+# Confirm the hard clean above actually left nothing from the critical
+# ROS/Gazebo families running before the next attempt launches a fresh stack on
+# top of it. Returns non-zero (and prints every survivor) rather than silently
 # proceeding -- the caller then records the attempt as
 # stale_process_survived_teardown and does NOT launch the next stack.
 check_no_stale_processes() {
@@ -324,9 +308,8 @@ launch_and_wait() {
     fi
 
     echo "[runner] bt_navigator present, running readiness checks..."
-    # Phase B1-fix2 (blocker #2): readiness must POSITIVELY confirm the rock
-    # is present for Condition B and ABSENT for A/C, not just assume the
-    # launch argument took effect.
+    # Readiness must POSITIVELY confirm the rock is present for Condition B and
+    # ABSENT for A/C, not just assume the launch argument took effect.
     local expect_rock="no"
     if [ "$spawn_rock" = "true" ]; then
         expect_rock="yes"
@@ -348,13 +331,12 @@ launch_and_wait() {
     fi
 }
 
-# URGENT BATCH RUNNER HARD-CLEAN PATCH (2026-09-07), SCOPED CHANGE 2 --
-# attempt-number provenance. run_one_trial() used to hard-start every trial at
-# attempt=1, so re-running e.g. `reference 2 3 final` would OVERWRITE
-# reference_02_att1.csv / reference_02_att2.csv from the earlier interrupted
-# run. That is unacceptable for formal data. This helper reports the next
-# UNUSED absolute attempt number for a trial_id, as (max existing attempt
-# number + 1), scanning three sources:
+# URGENT BATCH RUNNER HARD-CLEAN PATCH, SCOPED CHANGE 2 -- attempt-number
+# provenance. run_one_trial() used to hard-start every trial at attempt=1, so
+# re-running e.g. `reference 2 3 final` would OVERWRITE reference_02_att1.csv /
+# reference_02_att2.csv from the earlier interrupted run. That is unacceptable
+# for formal data. This helper reports the next UNUSED absolute attempt number
+# for a trial_id, as (max existing attempt number + 1), scanning three sources:
 #   - trials_index_v2.csv  (indexed attempts, any runtime_status)
 #   - $EVENTS_DIR/<trial_id>_att<N>.csv   (event CSVs, incl. un-indexed
 #     interrupted attempts)
@@ -439,9 +421,8 @@ run_one_trial() {
             continue
         fi
 
-        # Phase B1-fix blocker #1: the rock is only spawned for Condition B
-        # (intervention) trials — Condition A/C run the shared route
-        # completely unobstructed.
+        # The rock is only spawned for Condition B (intervention) trials —
+        # Condition A/C run the shared route completely unobstructed.
         local spawn_rock="false"
         if [ "$CONDITION" = "intervention" ]; then
             spawn_rock="true"
@@ -464,9 +445,9 @@ run_one_trial() {
             > "$log_file" 2>&1
         local exit_code=$?
 
-        # Phase B1-fix3 (blocker #7): pull run_experiment.py's own semantic
-        # reason out of its RESULT line (it always prints one, success or
-        # not) rather than reducing everything to a bare exit code.
+        # Pull run_experiment.py's own semantic reason out of its RESULT line
+        # (it always prints one, success or not) rather than reducing
+        # everything to a bare exit code.
         local raw_reason
         raw_reason=$(grep "RESULT condition=" "$log_file" | tail -1 | sed -n 's/.*reason=//p')
         local mapped_reason
@@ -501,17 +482,17 @@ run_one_trial() {
     return 1
 }
 
-# Test hook (HARD-CLEAN PATCH 2026-09-07): sourcing this script with
-# RUN_EXPERIMENT_TRIALS_LIB_ONLY=1 loads the function definitions
-# (next_attempt_num, map_failure_reason, kill_all, ...) for offline unit
-# tests and then returns BEFORE the banner / trial loop. No effect on normal
-# execution (the variable is unset, so the guard is a no-op).
+# Test hook (sourcing this script with RUN_EXPERIMENT_TRIALS_LIB_ONLY=1 loads
+# the function definitions (next_attempt_num, map_failure_reason, kill_all,
+# ...) for offline unit tests and then returns BEFORE the banner / trial loop.
+# No effect on normal execution (the variable is unset, so the guard is a
+# no-op).
 if [ "${RUN_EXPERIMENT_TRIALS_LIB_ONLY:-0}" = "1" ]; then
     return 0
 fi
 
 echo "================================================================"
-echo "[runner] Phase B experiment trial runner (PID: $$)"
+echo "[runner] Experiment trial runner (PID: $$)"
 echo "[runner] Condition: $CONDITION | Trials: $START to $END | out: $OUT_SUBDIR"
 echo "[runner] Every attempt recorded in $INDEX_CSV (no silent retries)"
 echo "[runner] $(date)"

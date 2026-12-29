@@ -303,19 +303,13 @@
       <material><ambient>0.33 0.21 0.12 1</ambient><diffuse>0.43 0.28 0.16 1</diffuse><specular>0.02 0.02 0.01 1</specular></material></visual>
   </link></model>
 
-  <!-- ── Field obstruction — Phase B1-fix: REMOVED from the base world ────────
-       obstacle_rock used to be embedded here (Phase B1). Independent review
-       correctly found that meant it was present for ALL THREE conditions,
-       contaminating Condition A (reference) and Condition C (dead-man) —
-       both must run the shared route completely unobstructed. It is now a
-       standalone model, spawned at runtime ONLY for Condition B via
-       `ros2 run ros_gz_sim create` (robot_bringup/launch/experiment.launch.py,
-       spawn_rock:=true), at the exact same pose (-6.85, 0.0, 0.15) and with
-       the exact same geometry this world previously hard-coded. See
-       farm_world/models/obstacle_rock/model.sdf for the full derivation
-       (unchanged) and EXPERIMENT_PROTOCOL.md §3. generate_farm_map.py's
-       OBSTACLES list stays empty either way — the rock was never in the
-       planning map, spawned or not. -->
+  <!-- ── Field obstruction: not part of this world ────────
+       The Condition B rocks are a separate model
+       (farm_world/models/obstacle_rock), spawned at run time only for
+       Condition B by robot_bringup/launch/experiment.launch.py with
+       spawn_rock:=true. Conditions A and C therefore run with a clear route.
+       The rocks are also left out of the planning map (OBSTACLES in
+       generate_farm_map.py). -->
 
   <!-- ── 95 maize plants: 5 rows × 19 plants, y = -9 to 9 at 1 m spacing ───────
        Raised to z = 0.16 so each stalk emerges from the crown of its rounded

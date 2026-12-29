@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
-Shared constants for the Phase B experiment redesign (Condition A/B/C).
+Shared constants for the experiment (Condition A/B/C).
 
 Single source of truth for the common scouting route, the Condition B
 obstruction geometry/pose, and provisional thresholds -- imported by
 run_experiment.py, teleop_sequence.py, reset_trial.py, and
 analyse_experiment.py so the numbers cannot drift apart between them.
 
-See EXPERIMENT_PROTOCOL.md for the full derivation of every value here.
 Installed alongside the other robot_bringup scripts (CMakeLists.txt) so it
 sits in the same directory as the executables at runtime, whether run from
 source (scripts/) or from the colcon install tree (lib/robot_bringup/).
@@ -18,9 +17,9 @@ N = math.pi / 2       # yaw: facing +Y (north)
 S = -math.pi / 2       # yaw: facing -Y (south)
 W = math.pi           # yaw: facing -X (west) -- RTH leg along the south headland
 
-SPAWN = (-9.5, -10.0, N)   # farm.sdf robot spawn pose (unchanged by this phase)
+SPAWN = (-9.5, -10.0, N)   # farm.sdf robot spawn pose 
 HOME = (SPAWN[0], SPAWN[1])  # RTH target (position only -- heading at home is
-                              # not a scientific criterion, see EXPERIMENT_PROTOCOL.md §7/§24)
+                              # not a scientific criterion)
 HOME_POSITION_TOLERANCE_M = 0.40  # m -- RTH "arrived home" bound. Deliberately
                                     # between nav2_params.yaml's own
                                     # xy_goal_tolerance (0.25, the tightest the
@@ -31,22 +30,20 @@ HOME_POSITION_TOLERANCE_M = 0.40  # m -- RTH "arrived home" bound. Deliberately
                                     # home_position_mismatch.
 
 # ─── Common THREE-AISLE scouting route (all 3 conditions share this) ──────
-# Phase B1-fix (three-aisle redesign, superseding the earlier two-aisle
-# route): START -> join C1 -> scout NORTH through C1 -> north headland ->
-# enter C2 -> scout SOUTH through C2 -> south headland -> enter C3 ->
-# scout NORTH through C3 -> finish.
+# START -> join C1 -> scout NORTH through C1 -> north headland -> enter C2 ->
+# scout SOUTH through C2 -> south headland -> enter C3 -> scout NORTH through
+# C3 -> finish.
 #
-# RUNTIME FIX (2026-09-05, first real Condition A smoke test): the original
-# 6-waypoint version of this route sent each headland transition as ONE
-# combined goToPose() that simultaneously translated ~4 m laterally AND
+# The original 6-waypoint version of this route sent each headland transition
+# as ONE combined goToPose() that simultaneously translated ~4 m laterally AND
 # reversed the robot's heading by 180 degrees. In real Nav2/DWB execution
-# (never exercised before this smoke test -- static centreline-clearance
-# review cannot see planner/controller behaviour) that combined goal let
-# the controller swing through an arc that clipped a crop ridge end during
-# the transition, and the south headland (previously y=-10.0, only 0.5 m
-# past the ridge end at y=-9.5, vs. 1.2 m on the north side) gave the
-# controller markedly less room to recover than the north headland did.
-# Two changes, ROUTE/geometry only -- no condition/injection-point redesign:
+# (never exercised before this smoke test -- static centreline-clearance review
+# cannot see planner/controller behaviour) that combined goal let the
+# controller swing through an arc that clipped a crop ridge end during the
+# transition, and the south headland (previously y=-10.0, only 0.5 m past the
+# ridge end at y=-9.5, vs. 1.2 m on the north side) gave the controller
+# markedly less room to recover than the north headland did. Two changes,
+# ROUTE/geometry only -- no condition/injection-point redesign:
 #
 #   1. South headland moved from y=-10.0 to y=-10.7, mirroring the north
 #      headland's y=10.7 exactly, so both turning areas get the SAME
@@ -70,13 +67,12 @@ HOME_POSITION_TOLERANCE_M = 0.40  # m -- RTH "arrived home" bound. Deliberately
 #      Nav2 reporting the rotation goal SUCCEEDED is not, by itself, taken
 #      as proof the heading is actually correct.
 #
-# MISSION EXTENSION (2026-09-06 -- see EXPERIMENT_PROTOCOL.md §24): the
-# three-corridor route (C1 north, C2 south, C3 north, stop at (2.0, 10.7))
-# was judged incomplete for a *scouting* mission -- five crop ridges
-# (x = -8, -4, 0, 4, 8) create FOUR navigable corridors (C1 x=-6, C2 x=-2,
-# C3 x=+2, C4 x=+6), and a scout that never visits C4 and never returns
-# home is not a full sortie. The route now scouts all four corridors
-# exactly once in a serpentine/boustrophedon pattern
+# The three-corridor route (C1 north, C2 south, C3 north, stop at (2.0, 10.7))
+# was judged incomplete for a *scouting* mission -- five crop ridges (x = -8,
+# -4, 0, 4, 8) create FOUR navigable corridors (C1 x=-6, C2 x=-2, C3 x=+2, C4
+# x=+6), and a scout that never visits C4 and never returns home is not a full
+# sortie. The route now scouts all four corridors exactly once in a
+# serpentine/boustrophedon pattern
 #   HOME -> C1 N -> (north headland) -> C2 S -> (south headland) ->
 #   C3 N -> (north headland) -> C4 S -> (RTH westbound along the south
 #   headland) -> HOME
@@ -102,7 +98,7 @@ HOME_POSITION_TOLERANCE_M = 0.40  # m -- RTH "arrived home" bound. Deliberately
 #     generate_farm_map.py), 0.88 m of that clear of the robot's own hull
 #     (ROBOT_RADIUS=0.22) -- both well outside the inflation_radius=0.35
 #     region around the wall (nav2_params.yaml).
-# See EXPERIMENT_PROTOCOL.md §2 for the full per-leg derivation and margins.
+# .
 ROUTE = [
     ('corridor1_join',            -6.0, -10.0, N),  # leg 0: spawn -> here, lateral within south headland
     ('corridor1_north_end',       -6.0,  10.7, N),  # leg 1: straight up Corridor 1 -- Condition B intervention B1 trigger region
@@ -122,20 +118,20 @@ ROUTE = [
 ]
 
 # Waypoint-name groups used by run_experiment.py / analyse_experiment.py so
-# nothing hard-codes a route index (RUNTIME FIX 2026-09-05 convention, kept):
+# nothing hard-codes a route index:
 RTH_WAYPOINTS = ('rth_align_west', 'rth_south_headland_west', 'rth_align_home', 'home')
 
-# RUNTIME FIX (2026-09-05): every long corridor leg that follows a staged
-# in-place rotation must be preceded by a positive tf2 MAP-frame heading
-# check (MapPoseTracker), not just Nav2's own goal-SUCCEEDED result --
-# see run_experiment.py's ALIGNMENT_CHECKS usage in drive_plain_legs().
-# Maps the rotation waypoint's label to the yaw it must have achieved.
+# Every long corridor leg that follows a staged in-place rotation must be
+# preceded by a positive tf2 MAP-frame heading check (MapPoseTracker), not just
+# Nav2's own goal-SUCCEEDED result -- see run_experiment.py's ALIGNMENT_CHECKS
+# usage in drive_plain_legs(). Maps the rotation waypoint's label to the yaw it
+# must have achieved.
 ALIGNMENT_CHECKS = {
     'corridor2_align_south': S,
     'corridor3_align_north': N,
-    'corridor4_align_south': S,   # MISSION EXTENSION (2026-09-06): C3->C4 staged transition
-    'rth_align_west': W,          # MISSION EXTENSION: rotate onto the westbound RTH leg
-    'rth_align_home': N,          # MISSION EXTENSION: rotate back onto north before the final home approach
+    'corridor4_align_south': S,   # C3->C4 staged transition
+    'rth_align_west': W,          # rotate onto the westbound RTH leg
+    'rth_align_home': N,          # rotate back onto north before the final home approach
 }
 # rad -- matches nav2_params.yaml's own yaw_goal_tolerance (0.25). Recorded
 # for reference/cross-check only (nav2_params.yaml itself is not touched by
@@ -143,33 +139,31 @@ ALIGNMENT_CHECKS = {
 # PASS/FAIL threshold is HEADING_ALIGNMENT_ACCEPT_TOLERANCE, not this value.
 HEADING_ALIGNMENT_TOLERANCE = 0.25
 
-# RUNTIME FIX (2026-09-05, headland alignment guard false failure): the
-# first staged-headland smoke test completed the lateral transfer and the
-# in-place rotation, and Nav2 itself reported the rotation goal SUCCEEDED,
-# but the guard's single, immediate post-SUCCEEDED TF sample measured
-# expected_yaw=-1.571 vs actual_yaw=-1.319 -- an angular error of ~0.252
-# rad, just 0.002 rad over HEADING_ALIGNMENT_TOLERANCE (0.25). Nav2's own
-# SUCCEEDED verdict is itself only accurate to its own yaw_goal_tolerance,
-# so a guard using that SAME number as a hard pass/fail line, sampled
-# exactly once at the instant SUCCEEDED is reported, has essentially a 50%
-# chance of reading a hair on the wrong side of it even when the rotation
-# itself was genuinely fine -- not evidence the rotation, the route, or
-# Nav2's own tolerance is wrong. HEADING_ALIGNMENT_ACCEPT_TOLERANCE is the
-# guard's own, deliberately slightly looser and independent acceptance
-# threshold (0.30 rad = Nav2's 0.25 + 0.05 rad / ~2.9 degrees of guard
-# margin -- still only ~17.2 degrees of maximum accepted corridor-entry
-# error, not a loosened safety margin). nav2_params.yaml's actual
-# yaw_goal_tolerance is NOT changed by this fix.
+# The first staged-headland smoke test completed the lateral transfer and the
+# in-place rotation, and Nav2 itself reported the rotation goal SUCCEEDED, but
+# the guard's single, immediate post-SUCCEEDED TF sample measured
+# expected_yaw=-1.571 vs actual_yaw=-1.319 -- an angular error of ~0.252 rad,
+# just 0.002 rad over HEADING_ALIGNMENT_TOLERANCE (0.25). Nav2's own SUCCEEDED
+# verdict is itself only accurate to its own yaw_goal_tolerance, so a guard
+# using that SAME number as a hard pass/fail line, sampled exactly once at the
+# instant SUCCEEDED is reported, has essentially a 50% chance of reading a hair
+# on the wrong side of it even when the rotation itself was genuinely fine --
+# not evidence the rotation, the route, or Nav2's own tolerance is wrong.
+# HEADING_ALIGNMENT_ACCEPT_TOLERANCE is the guard's own, deliberately slightly
+# looser and independent acceptance threshold (0.30 rad = Nav2's 0.25 + 0.05
+# rad / ~2.9 degrees of guard margin -- still only ~17.2 degrees of maximum
+# accepted corridor-entry error, not a loosened safety margin).
+# nav2_params.yaml's actual yaw_goal_tolerance is NOT changed by this fix.
 HEADING_ALIGNMENT_ACCEPT_TOLERANCE = 0.30
 
-# RUNTIME FIX (2026-09-05): rather than loosen the tolerance and still take
-# a single immediate sample, the guard now samples repeatedly over a short
-# bounded SIM-TIME settling window and accepts the first sample (if any)
-# that clears HEADING_ALIGNMENT_ACCEPT_TOLERANCE -- see
-# run_experiment.py's _check_headland_alignment(). A robot that never
-# settles within this window still fails with headland_alignment_failed;
-# this does not weaken the guard, it only stops treating "SUCCEEDED was
-# reported this exact instant" as the only moment alignment may be judged.
+# Rather than loosen the tolerance and still take a single immediate sample,
+# the guard now samples repeatedly over a short bounded SIM-TIME settling
+# window and accepts the first sample (if any) that clears
+# HEADING_ALIGNMENT_ACCEPT_TOLERANCE -- see run_experiment.py's
+# _check_headland_alignment(). A robot that never settles within this window
+# still fails with headland_alignment_failed; this does not weaken the guard,
+# it only stops treating "SUCCEEDED was reported this exact instant" as the
+# only moment alignment may be judged.
 HEADING_ALIGNMENT_SETTLE_TIMEOUT_S = 1.5   # s, sim time
 HEADING_ALIGNMENT_POLL_S = 0.05            # s, poll cadence -- matches the
                                              # 20 Hz MapPoseTracker update
@@ -177,23 +171,12 @@ HEADING_ALIGNMENT_POLL_S = 0.05            # s, poll cadence -- matches the
                                              # own _map_pose_tick timer)
 
 
-# ─── AMCL readiness (RUNTIME READINESS FIX, 2026-09-05, no-motion refresh) ─
-# Post-AMCL Corridor-1 diagnostic confirmed AMCL materially improves
-# localisation (Gazebo-vs-TF pose disagreement fell from ~0.55 m pre-AMCL to
-# ~0.205 m post-AMCL), so the AMCL fix itself is not revisited here. What
-# this addresses: reset_trial.py's amcl_active/map_to_odom_transform_present/
-# no_competing_static_map_to_odom checks only prove AMCL is the
-# LIFECYCLE-ACTIVE node publishing map->odom -- none prove AMCL has actually
-# LOCALISED. A first attempt at that used a PASSIVE age test (sim time minus
-# /amcl_pose header stamp < AMCL_POSE_FRESHNESS_MAX_AGE_S). Runtime proved
-# that wrong: a STATIONARY AMCL does not continuously republish /amcl_pose
-# (a cached sample stayed at stamp ~7.3 s while /clock passed 600 s), so the
-# passive test can never pass for a robot that has not moved since spawn.
-# reset_trial.py now POSITIVELY requests a fresh estimate instead: it records
-# the current sim time, calls AMCL's /request_nomotion_update service
-# (std_srvs/srv/Empty), and waits (bounded) for a NEW /amcl_pose stamped
-# after that reference time -- manually confirmed to make nav2_amcl publish
-# a fresh, still-correctly-localised pose (x~-9.5, y~-10.0, yaw~+1.5708).
+# ─── AMCL readiness (no-motion refresh) ───────────────────────────────────
+# An active AMCL node is not proof that AMCL has localised, so reset_trial.py
+# asks for a fresh estimate. It records the simulation time, calls AMCL's
+# /request_nomotion_update service (std_srvs/srv/Empty) and waits for an
+# /amcl_pose stamped after that time. Checking the age of the last /amcl_pose
+# does not work: a stationary AMCL does not keep republishing it.
 AMCL_NOMOTION_SERVICE = '/request_nomotion_update'
 AMCL_NOMOTION_SERVICE_WAIT_S = 5.0     # s, wall clock -- bounded wait for the
                                         # service itself to become available
@@ -245,14 +228,13 @@ def yaw_close(a, b, tolerance=HEADING_ALIGNMENT_TOLERANCE):
 
 
 def route_index(route, label):
-    """Index of the waypoint named `label` within `route`. Raises KeyError
-    if not found. RUNTIME FIX (2026-09-05): replaces the earlier fragile
-    convention of hardcoding a condition's injection-point leg as a
-    literal integer (route[3], route[5], range(0, 5), ...) -- expanding
-    the headland transitions from 1 waypoint to 3 shifted every later
-    index, and a numeric assumption would have silently moved Condition
-    B/C's injection point onto the wrong leg instead of failing loudly.
-    Callers look up the named leg they actually mean instead."""
+    """Index of the waypoint named `label` within `route`. Raises KeyError if not
+    found. Replaces the earlier fragile convention of hardcoding a condition's
+    injection-point leg as a literal integer (route[3], route[5], range(0, 5),
+    ...) -- expanding the headland transitions from 1 waypoint to 3 shifted
+    every later index, and a numeric assumption would have silently moved
+    Condition B/C's injection point onto the wrong leg instead of failing
+    loudly. Callers look up the named leg they actually mean instead."""
     for i, entry in enumerate(route):
         if entry[0] == label:
             return i
@@ -262,27 +244,20 @@ def route_index(route, label):
 CORRIDOR1_X = -6.0
 CORRIDOR2_X = -2.0
 CORRIDOR3_X = 2.0
-CORRIDOR4_X = 6.0                     # MISSION EXTENSION (2026-09-06): now scouted
+CORRIDOR4_X = 6.0                     # Now scouted
 RIDGE_HALF_WIDTH_GROUND = 0.30        # m, visible ridge half-width at soil line
-                                        # (FARM_REDESIGN_NOTES.md §3.1)
 GZ_WORLD_NAME = 'farm_world'          # farm.sdf <world name=...>
 
 # ─── Condition B obstruction (obstacle_rock) — TWO equivalent interventions ──
-# Phase B1-fix relocated a single rock from Corridor 1 to Corridor 3. MISSION
-# EXTENSION (2026-09-06, EXPERIMENT_PROTOCOL.md §24): Condition B now contains
-# TWO intervention events in ONE full mission -- B1 in Corridor 1 and B2 in
-# Corridor 3 -- so a trial exercises the takeover twice. B1 and B2 are PAIRED
-# INSTANCES within one Condition-B mission, NOT separate experimental
-# conditions. Both C1 and C3 are traversed NORTHBOUND, so the SAME rock
-# geometry and the SAME scripted teleop manoeuvre are reused verbatim,
-# translated only in x -- northbound-vs-southbound is never introduced as a
-# confound.
+# Each Condition B mission has two takeovers: B1 in Corridor 1 and B2 in
+# Corridor 3. They are paired instances within one mission, not separate
+# conditions. Both corridors are driven northbound, so the rock geometry and
+# the bypass are the same and only x changes.
 #
-# The rock geometry itself is unchanged from the 2026-09-05 redesign
-# (EXPERIMENT_PROTOCOL.md §3): 2.0 m across the corridor (58.8% of the 3.40 m
-# free span), west face flush against the west ridge, one deliberate east
-# bypass (1.40 m gap). Every intervention instance is defined by the SAME two
-# relative offsets from its corridor centre-line:
+# The rock is 2.0 m across the corridor (58.8% of the 3.40 m free span), with
+# its west face flush against the west ridge and a 1.40 m gap on the east for
+# the bypass. Both instances use the same two offsets from their corridor
+# centre-line:
 OBSTRUCTION_NAME = 'obstacle_rock'   # model dir / SDF; spawned entity names differ (see INTERVENTIONS)
 OBSTRUCTION_WIDTH_X = 2.0             # m, across the corridor (blocking dimension)
 OBSTRUCTION_DEPTH_Y = 0.5             # m, along the corridor
@@ -331,7 +306,7 @@ def intervention_by_id(iv_id):
     raise KeyError(f'intervention_by_id: no intervention {iv_id!r}')
 
 
-# Back-compat aliases -- historically single-rock code and docs referred to
+# Back-compat aliases -- earlier single-rock code and docs referred to
 # these names; they now resolve to the B2 / Corridor-3 instance (the original
 # single-rock location), so any un-migrated reference still points at a real
 # obstruction rather than breaking.
@@ -339,14 +314,13 @@ OBSTRUCTION_CENTER = INTERVENTIONS[1]['centre']      # (1.30, 0.0)
 OBSTRUCTION_WIDTH_X_ALIAS = OBSTRUCTION_WIDTH_X
 
 # ─── Scripted-teleop bypass phase budget (shared source of truth) ─────────
-# CONDITION B ORCHESTRATION FIX (2026-09-06): teleop_sequence.py enforces a
-# per-phase fallback timeout; run_experiment.py's OUTER wait on
-# run_teleop_sequence() must never be shorter than their SUM, or the runner
-# can hand back to AUTO and start a Nav2 resume while the scripted bypass is
-# still driving (observed in B_SMOKE_01: 45 s outer vs 69 s phase budget ->
-# ~24 s overlap -> a robot-rock collision recorded during the malformed
-# resume). Both modules now read these numbers from here so they cannot
-# drift apart. (No import cycle: teleop_sequence and run_experiment both
+# teleop_sequence.py enforces a per-phase fallback timeout; run_experiment.py's
+# OUTER wait on run_teleop_sequence() must never be shorter than their SUM, or
+# the runner can hand back to AUTO and start a Nav2 resume while the scripted
+# bypass is still driving (seen in a test run: 45 s outer vs 69 s phase
+# budget -> ~24 s overlap -> a robot-rock collision recorded during the
+# malformed resume). Both modules now read these numbers from here so they
+# cannot drift apart. (No import cycle: teleop_sequence and run_experiment both
 # import experiment_common; experiment_common imports neither.)
 TELEOP_PHASE_TIMEOUTS_S = {
     'STABILISE': 3.0,
@@ -368,43 +342,39 @@ TELEOP_OUTER_TIMEOUT_MARGIN_S = 15.0
 TELEOP_OUTER_TIMEOUT_S = TELEOP_PHASE_BUDGET_S + TELEOP_OUTER_TIMEOUT_MARGIN_S   # 84.0
 
 # ─── Condition B Nav2 monitored-leg cancellation (lifecycle fix) ──────────
-# CONDITION B NAV2 LIFECYCLE FIX (2026-09-06, EXPERIMENT_PROTOCOL.md §24.11):
-# when the intervention trigger fires, run_experiment.py now EXPLICITLY
-# cancels the still-active monitored-leg Nav2 goal and waits (bounded) for
-# nav2_simple_commander's isTaskComplete() to report the task terminal
-# BEFORE any MANUAL takeover -- so the scripted bypass never runs on top of
-# a live Nav2 controller/recovery task (B_SMOKE_02). If cancellation is not
-# confirmed within this bound the intervention FAILS CLOSED (no teleop, no
-# AUTO hand-back, no resume goToPose). 5.0 s is generous: a cancelTask()
-# normally goes terminal in well under a second (one BT tick + the action
-# server acknowledging the cancel); this only has to be long enough to
-# absorb a slow BT tick / executor latency, and it is far below both the
-# teleop outer timeout (84 s) and run_experiment_trials.sh's TRIAL_TIMEOUT.
+# When the intervention trigger fires, run_experiment.py now EXPLICITLY cancels
+# the still-active monitored-leg Nav2 goal and waits (bounded) for
+# nav2_simple_commander's isTaskComplete() to report the task terminal BEFORE
+# any MANUAL takeover -- so the scripted bypass never runs on top of a live
+# Nav2 controller/recovery task. If cancellation is not confirmed
+# within this bound the intervention FAILS CLOSED (no teleop, no AUTO
+# hand-back, no resume goToPose). 5.0 s is generous: a cancelTask() normally
+# goes terminal in well under a second (one BT tick + the action server
+# acknowledging the cancel); this only has to be long enough to absorb a slow
+# BT tick / executor latency, and it is far below both the teleop outer timeout
+# (84 s) and run_experiment_trials.sh's TRIAL_TIMEOUT.
 NAV_CANCEL_CONFIRM_TIMEOUT_S = 5.0
 NAV_CANCEL_CONFIRM_POLL_S = 0.05
 
-# Two DIFFERENT robot-size numbers, kept deliberately separate (Phase B1-fix
-# blocker #8) — do not conflate them:
+# Two DIFFERENT robot-size numbers, kept deliberately separate — do not
+# conflate them:
 ROBOT_RADIUS = 0.22                   # m, Nav2's CONFIGURED circular robot_radius
                                         # (nav2_params.yaml local/global costmap) — what
                                         # Nav2 itself reasons about. Used for every
                                         # clearance number in this file, for consistency
                                         # with Nav2's own planning assumptions.
 ROBOT_FOOTPRINT_REAL_APPROX = (0.281, 0.306)  # m (x, y), actual TurtleBot3 Waffle
-                                        # footprint (FARM_REDESIGN_NOTES.md §2). Half-
-                                        # diagonal ~0.208 m (< ROBOT_RADIUS: the circular
-                                        # model is slightly conservative corner-on) but
-                                        # half-width face-on is only ~0.14 m (< ROBOT_RADIUS
-                                        # by more: the circular model is loose face-on).
-                                        # NOT used to change nav2_params.yaml's
-                                        # robot_radius in this phase — see
-                                        # EXPERIMENT_PROTOCOL.md's footprint limitation
-                                        # note. Recorded here only so a reader can see the
+                                        # footprint. Half-diagonal ~0.208 m (<
+                                        # ROBOT_RADIUS: the circular model is slightly
+                                        # conservative corner-on) but half-width face-on is
+                                        # only ~0.14 m (< ROBOT_RADIUS by more: the circular
+                                        # model is loose face-on). NOT used to change
+                                        # nav2_params.yaml's robot_radius 
+                                        # Recorded here only so a reader can see the
                                         # two numbers side by side rather than assume
                                         # ROBOT_RADIUS is the robot's real size.
 
-# Bypass geometry (identical for B1 and B2; RUNTIME CONDITION B GEOMETRY
-# REDESIGN 2026-09-05, EXPERIMENT_PROTOCOL.md §3 -- translated per corridor):
+# Bypass geometry (the same for B1 and B2, translated per corridor):
 #   free span per corridor = 3.40 m (west ridge surface .. east ridge surface)
 #   rock centre  = corridor_x - 0.70  (0.70 m toward the west ridge)
 #     -> 2.0 m wide, 58.8% of the free span; west face FLUSH with the west
@@ -432,34 +402,29 @@ ODOM_ANGULAR_MOVING = 0.06            # rad/s
 # ─── Dead-man / gate (Condition C) ─────────────────────────────────────────
 # NOTE: this duplicates mode_arbitration/arbitration_node.py's AUTO_TIMEOUT
 # value for documentation / expected-value sanity checks ONLY.
-# arbitration_node.py does not import this module and is not modified by
-# this phase -- there is no runtime coupling, only a numbers-should-match
+# arbitration_node.py does not import this module and is not modified
+# for the experiment -- there is no runtime coupling, only a numbers-should-match
 # cross-check used by analyse_experiment.py.
 ARBITRATION_AUTO_TIMEOUT = 0.5        # s
 
-# Phase B1-fix: relocated from the Corridor-1 northbound leg to the
-# Corridor-2 SOUTHBOUND leg ('corridor2_south_end', looked up by name via
-# route_index() as of the 2026-09-05 runtime fix -- not a fixed numeric
-# index; see run_experiment.py) -- deliberately away from
-# the Condition B rock (Corridor 3), so Condition C never encounters or
-# depends on it, and deliberately AFTER Corridor 1 has already demonstrated
-# normal initial navigation (blocker #14). Close the gate the instant the
-# robot's MAP-frame y crosses GATE_CLOSE_TRIGGER_Y travelling SOUTH (y
+# The gate closes on the Corridor-2 SOUTHBOUND leg ('corridor2_south_end',
+# looked up by name with route_index()), away from the Condition B rocks, so
+# Condition C never meets them, and after Corridor 1 has shown normal
+# navigation. The gate closes the instant
+# the robot's MAP-frame y crosses GATE_CLOSE_TRIGGER_Y travelling SOUTH (y
 # decreasing) -- field centre of the ~20.7 m Corridor-2 run (y: 10.7 -> -10.0),
 # ~10.7 m of clearance from the north headland, ~10.0 m from the south one.
 GATE_CLOSE_TRIGGER_Y = 0.0            # m, MAP FRAME
 GATE_CLOSE_CORRIDOR_X = CORRIDOR2_X   # m, MAP FRAME -- sanity bound: only
                                         # trigger while actually on the
-                                        # Corridor-2 centreline (blocker #17,
-                                        # "robot is inside valid Corridor 2
-                                        # trigger region"), not mid-transition
+                                        # Corridor-2 centreline,
+                                        # not mid-transition
 GATE_CLOSE_CORRIDOR_X_TOLERANCE = 1.0  # m
 
 
 class MapPoseTracker:
-    """Live robot pose in the MAP frame via tf2 -- Phase B1-fix (blocker #3,
-    "map/odom frame mismatch"): raw /odom pose is reported in the ODOM
-    frame, which starts near (0,0,0) at each relaunch and is rotated
+    """Live robot pose in the MAP frame via tf2 -- raw /odom pose is reported in the
+    ODOM frame, which starts near (0,0,0) at each relaunch and is rotated
     relative to MAP by the static map->odom transform (navigation.launch.py,
     yaw=1.5708) -- it must never be compared directly against the map-frame
     constants in this module (ROUTE, OBSTRUCTION_CENTER, BYPASS_OFFSET_X,

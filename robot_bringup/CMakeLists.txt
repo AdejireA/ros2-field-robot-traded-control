@@ -14,7 +14,7 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-# ── Phase B experiment redesign (Condition A/B/C) ─────────────────────────
+# ── Condition A/B/C experiment ─────────────────────────
 install(PROGRAMS
   scripts/cmd_vel_gate.py
   RENAME cmd_vel_gate
