@@ -133,7 +133,9 @@ Mean ± sample standard deviation, in simulation time.
 One row per trial is in
 [`results/final/trial_summary.csv`](results/final/trial_summary.csv). The top of
 [`analyse_experiment.py`](robot_bringup/scripts/analyse_experiment.py) defines
-the columns. The raw recordings are not in the repository.
+the columns. The raw recordings of all 60 trials and the ten rejected attempts are
+in the [`raw-data`](https://github.com/AdejireA/ros2-field-robot-traded-control/releases/tag/raw-data)
+release.
 
 ### Run it
 
