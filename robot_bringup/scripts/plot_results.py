@@ -14,7 +14,7 @@ import matplotlib.pyplot as plt
 # ============================================================
 
 # Repository root, derived from this script's own location:
-#   <repo>/robot_bringup/scripts/plot_supervisor_results.py
+#   <repo>/robot_bringup/scripts/plot_results.py
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 SUMMARY = REPO_ROOT / "results/final/trial_summary.csv"

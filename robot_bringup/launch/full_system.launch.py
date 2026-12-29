@@ -40,6 +40,8 @@ Prerequisites (install once):
                    ros-jazzy-joint-state-publisher
 """
 
+import os
+
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -104,7 +106,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_slam',     default_value='false',
                               description='true=SLAM Toolbox, false=static transform localization + map'),
         DeclareLaunchArgument('map_file',
-                              default_value='/home/ssrlserg1/ros2_ws/src/nav2_config/maps/farm_map.yaml',
+                              default_value=os.path.expanduser(
+                                  '~/ros2_ws/src/nav2_config/maps/farm_map.yaml'),
                               description='Absolute path to map YAML (static transform localization mode)'),
         DeclareLaunchArgument('nav2', default_value='true',
                               description='false = skip the full Nav2 stack, slam_toolbox only'),

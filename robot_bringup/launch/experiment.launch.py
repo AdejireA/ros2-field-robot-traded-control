@@ -53,6 +53,8 @@ Quick-start (Condition B — spawns the rock):
   # Terminal 2, once bt_navigator is up:
   python3 robot_bringup/scripts/run_experiment.py --condition deadman --trial-id C_01
 """
+import os
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition, UnlessCondition
@@ -245,7 +247,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument(
             'event_csv_path',
-            default_value='/home/ssrlserg1/ros2_ws/experiment_output/pilots/tmp/events/trial.csv',
+            default_value=os.path.expanduser(
+                '~/ros2_ws/experiment_output/pilots/tmp/events/trial.csv'),
             description='Absolute path for the raw sim-clock event trace (REQUIRED for a real trial)'),
         DeclareLaunchArgument('scripted_teleop', default_value='true',
                               description='true = launch teleop_sequence.py for Condition B'),
@@ -255,7 +258,8 @@ def generate_launch_description():
                                           'contact bridges (Condition B / intervention only)'),
         DeclareLaunchArgument(
             'map_file',
-            default_value='/home/ssrlserg1/ros2_ws/src/nav2_config/maps/farm_map.yaml'),
+            default_value=os.path.expanduser(
+                '~/ros2_ws/src/nav2_config/maps/farm_map.yaml')),
         DeclareLaunchArgument('nav2', default_value='true'),
         simulation,
         arbitration,

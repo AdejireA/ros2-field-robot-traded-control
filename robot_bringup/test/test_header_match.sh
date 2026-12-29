@@ -12,8 +12,8 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=./header_match.sh
-source "$HERE/header_match.sh"
+# shellcheck source=../scripts/header_match.sh
+source "$HERE/../scripts/header_match.sh"
 
 EXPECTED="attempt_id,condition,trial_num,attempt_num,runtime_status,scientific_status,analysis_complete,exit_code,failure_reason,raw_reason,event_csv,log_file,started_at"
 
