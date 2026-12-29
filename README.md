@@ -1,4 +1,4 @@
-# ros2-farm-scout-FYP
+# ros2-field-robot-traded-control
 
 Simulation of a crop-row scouting robot that an operator can take over at any
 time, and that stops if its autonomous commands are lost. Final Year Project,
@@ -60,14 +60,14 @@ sudo apt install \
   python3-numpy python3-pil python3-matplotlib
 
 mkdir -p ~/ros2_ws/src && cd ~/ros2_ws/src
-git clone https://github.com/AdejireA/ros2-farm-scout-FYP.git
+git clone https://github.com/AdejireA/ros2-field-robot-traded-control.git
 git clone https://github.com/FieldRobotEvent/virtual_maize_field.git   # maize models
 
 cd ~/ros2_ws && colcon build --symlink-install
 source /opt/ros/jazzy/setup.bash && source install/setup.bash
 
 # Write the field map to ~/ros2_ws/src/nav2_config/maps/ (once)
-python3 src/ros2-farm-scout-FYP/robot_bringup/scripts/generate_farm_map.py
+python3 src/ros2-field-robot-traded-control/robot_bringup/scripts/generate_farm_map.py
 ```
 
 Source both `setup.bash` files in every new terminal. The batch scripts expect
@@ -144,7 +144,7 @@ Quick check, first corridor only. It exits with code 3 and is not a trial:
 ros2 launch robot_bringup experiment.launch.py event_csv_path:=/tmp/check/events/check_01.csv
 
 # Terminal 2, once `ros2 lifecycle get /bt_navigator` prints "active"
-cd ~/ros2_ws/src/ros2-farm-scout-FYP
+cd ~/ros2_ws/src/ros2-field-robot-traded-control
 python3 robot_bringup/scripts/run_experiment.py --condition reference \
   --trial-id CHECK_01 --stop-after-waypoint corridor1_north_end
 ```

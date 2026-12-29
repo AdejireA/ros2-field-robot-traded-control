@@ -36,11 +36,17 @@ START="${2:-1}"
 END="${3:-1}"
 OUT_SUBDIR="${4:-pilots/tmp}"
 
-REPO="$HOME/ros2_ws/src/ros2-farm-scout-FYP"
+# Repository root, found from this script's own location, so the clone can have
+# any folder name (readlink follows the links of a --symlink-install build).
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+if [ ! -f "$REPO/robot_bringup/scripts/run_experiment.py" ]; then
+    echo "ERROR: run this script from the cloned repository (robot_bringup/scripts/)." >&2
+    exit 1
+fi
 RUN_SCRIPT="$REPO/robot_bringup/scripts/run_experiment.py"
 RESET_SCRIPT="$REPO/robot_bringup/scripts/reset_trial.py"
 RECONCILE_SCRIPT="$REPO/robot_bringup/scripts/reconcile_trial_index.py"
-# RUNTIME SMOKE BUG 4: header_matches() (CRLF-tolerant comparison) --
+# header_matches() (CRLF-tolerant comparison) --
 # see header_match.sh for why this exists.
 # shellcheck source=./header_match.sh
 source "$REPO/robot_bringup/scripts/header_match.sh"
@@ -74,7 +80,7 @@ else
     # left over from an incompatible future/past version) rather than
     # silently writing misaligned columns. header_matches() (header_match.sh)
     # tolerates a CRLF-vs-LF line-ending difference on the header row
-    # (RUNTIME SMOKE BUG 4) without weakening the check otherwise -- a
+    # without weakening the check otherwise -- a
     # genuinely different header is still rejected.
     existing_header=$(head -n 1 "$INDEX_CSV")
     if ! header_matches "$existing_header" "$INDEX_V2_HEADER"; then

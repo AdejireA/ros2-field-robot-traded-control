@@ -10,7 +10,13 @@
 
 set -u
 
-REPO="$HOME/ros2_ws/src/ros2-farm-scout-FYP"
+# Repository root, found from this script's own location, so the clone can have
+# any folder name (readlink follows the links of a --symlink-install build).
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+if [ ! -f "$REPO/robot_bringup/scripts/run_experiment.py" ]; then
+    echo "ERROR: run this script from the cloned repository (robot_bringup/scripts/)." >&2
+    exit 1
+fi
 WS="$HOME/ros2_ws"
 
 OUT="$WS/experiment_output/final_manual"
