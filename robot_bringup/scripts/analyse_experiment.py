@@ -1,59 +1,41 @@
 #!/usr/bin/env python3
 """
-analyse_experiment.py — new-schema analysis for the Phase B experiment.
+analyse_experiment.py: turn raw event traces into per-trial metrics.
 
-Reads the raw event-trace CSVs written by experiment_recorder.py
-(experiment_output/**/events/*.csv — schema: sample_id, sim_t, wall_t,
-topic, field, value, header_stamp, frame_id, child_frame_id) and derives
-the metrics defined in EXPERIMENT_PROTOCOL.md, SEPARATELY per condition —
-never collapsed into one "stop latency"; both linear AND angular
-stopped/moving thresholds are used throughout. Does NOT touch
-analyse_trials.py, trial_results/, or analysis_output/ — all historical,
-frozen.
+Reads the CSV files written by experiment_recorder.py
+(<dir>/**/events/*.csv; columns: sample_id, sim_t, wall_t, topic, field,
+value, header_stamp, frame_id, child_frame_id) and writes one row per trial
+to trial_summary.csv. Metrics are kept separate per condition. All times are
+simulation times.
 
-Phase B1-fix2 (second independent review) corrections baked in here:
-  - AUTO->MANUAL / MANUAL->AUTO timing is anchored to the FIRST raw /mode
-    publication requesting the mode (not the later, polling-delayed
-    "confirmed" event) -- see t_manual_request / t_auto_request below.
-  - MANUAL->AUTO command resume is read from the FINAL /cmd_vel topic, never
-    from /cmd_vel_auto (which can keep publishing while arbitration is still
-    in MANUAL and simply not being forwarded).
-  - Manual bypass duration comes from the explicit teleop_start/teleop_done
-    /experiment/event markers, not a mode-request-to-mode-request span.
+Condition A (reference) and Condition B (intervention)
+  mission_completion_time_s: first waypoint started to last waypoint ended.
 
-Mode-transition latency layer (EXPERIMENT_PROTOCOL.md §24.15) -- FOUR
-distinct per-intervention (B1/B2) metrics, never conflated:
-  1. auto_to_manual_mode_confirmation_s / manual_to_auto_mode_confirmation_s
-     -- ARBITRATION handshake latency: /experiment/event
-     'mode_request_sent <m>' -> 'mode_confirmed <m> confirmed=True'.
-     Fails closed (no value if either event is missing; never inferred from
-     /mode or /current_mode).
-  2. auto_to_manual_command_response_s / manual_to_auto_command_response_s
-     -- COMMAND-OUTPUT response: how long until /cmd_vel actually drops to
-     ~zero / rises above ~zero after the mode request (raw twist trace).
-  3. physical_stopping_time_s / physical_stopping_distance_m -- the ROBOT
-     physically coming to rest after AUTO->MANUAL (/odom debounce + /pose_map).
-  4. motion_resume_latency_s -- the ROBOT physically starting to move again
-     after MANUAL->AUTO (/odom).
-  (1) is added by the §24.15 pass; (2)-(4) are unchanged and independent.
-  - Condition C's t_loss is the timestamp of the LAST /cmd_vel_auto message
-    before CONFIRMED gate closure (not the confirmation event's own
-    timestamp) -- see t_last_auto_before_close.
-  - Condition C success is now a 10-point CAUSAL chain
-    (analyse_condition_c's `safety_stop_success` + `causal_failure_reason`),
-    not "the robot happened to stop".
-  - Contact interpretation distinguishes collision_sensor_available from
-    robot_rock_collision. RUNTIME CONDITION B READINESS FIX (2026-09-05):
-    the gz-sim Harmonic contact sensor is event-driven (no empty
-    heartbeat), so "sensor chain up" is now read from the recorder's
-    explicit /contact/obstacle_rock sensor_chain_publishers rows, not from
-    the presence of empty n_points=0 rows. A Contacts message means only
-    that a physical contact occurred. A trace with no contact rows at all
-    is still 'unknown', never silently "no collision".
+Condition B, for each takeover (columns prefixed b1_ and b2_)
+  auto_to_manual_command_response_s: manual request to first zero command.
+  physical_stopping_time_s, physical_stopping_distance_m: manual request to
+    the robot at rest.
+  late_auto_commands_issued, late_auto_commands_forwarded: non-zero
+    autonomous commands issued after the request, and how many got through.
+  manual_manoeuvre_duration_s: start to end of the automated bypass.
+  autonomy_request_to_goal_s, goal_to_motion_s, autonomy_request_to_motion_s:
+    the hand-back; see return_to_autonomy().
+  Requests are timed from the first message on /mode. The status topic
+  /current_mode is not used for timing, because it is published only once per
+  second and would mostly measure the wait for the next message.
 
-This offline script deliberately has NO ROS imports (it never needs a
-sourced ROS environment) — it works purely from the CSV files
-experiment_recorder.py already wrote.
+Condition C (deadman)
+  Success needs a full causal chain (causal_chain), not only a stopped robot.
+  t_loss is the last /cmd_vel_auto message before the gate was confirmed
+  closed. post_failure_travel_distance_m uses the estimated map pose and
+  post_failure_travel_distance_odom_m the odometry.
+
+Collisions
+  The contact sensor reports only when something touches the rock, so an
+  absent contact row is not proof of no contact. collision_sensor_available
+  says whether the sensor chain was running.
+
+No ROS installation is needed to run this script.
 
 Usage:
   python3 analyse_experiment.py <experiment_output_dir> [--out <dir>]
@@ -221,40 +203,52 @@ def first_mode_value(mode_samples, value, after_t=0.0):
     return None
 
 
-def mode_confirmation_latency(wrows, mode_str):
-    """MODE-CONFIRMATION latency (EXPERIMENT_PROTOCOL.md §24.15), computed
-    EXCLUSIVELY from /experiment/event within one intervention window:
+def is_nonzero(d, theta=THETA_CMD):
+    return abs(float(d['linear_x'])) + abs(float(d['angular_z'])) > theta
 
-        sim_t of the FIRST  'mode_request_sent <mode_str> ...'
-        ->  sim_t of the FIRST following
-            'mode_confirmed <mode_str> confirmed=True'
 
-    This is deliberately DISTINCT from, and never replaces:
-      - auto_to_manual_command_response_s / manual_to_auto_command_response_s
-        (the /cmd_vel command-OUTPUT response, from the raw twist trace),
-      - physical_stopping_time_s / physical_stopping_distance_m
-        (the robot actually coming to rest, from /odom + /pose_map),
-      - motion_resume_latency_s (the robot actually starting to move again).
+def return_to_autonomy(wrows, odom, cmd_vel, t_auto_request):
+    """Timing of the hand-back, from the 'auto' request to new motion.
 
-    Fails closed: returns None if the request event or a matching
-    confirmed=True event is absent. Never inferred from /mode or
-    /current_mode. A 'mode_confirmed ... confirmed=False', a confirmation
-    that precedes the request, and confirmations for the OTHER mode are all
-    ignored -- the token after 'mode_request_sent' / 'mode_confirmed' must
-    equal mode_str exactly."""
-    def _is(evt, verb):
-        toks = evt['value'].split()
-        return len(toks) >= 2 and toks[0] == verb and toks[1] == mode_str
+    The robot is still finishing its last manual turn when autonomy is
+    requested, so motion counts only after the robot has come to rest, and a
+    velocity command counts only after the new goal has been sent. Without
+    those two conditions the old manual turn is mistaken for the restart
+    (which gave about 0.09 s instead of 1.10 s).
 
-    reqs = [e for e in events(wrows, '/experiment/event') if _is(e, 'mode_request_sent')]
-    if not reqs:
-        return None
-    t_req = reqs[0]['sim_t']
-    for c in events(wrows, '/experiment/event'):
-        if (c['sim_t'] >= t_req and _is(c, 'mode_confirmed')
-                and parse_kv(c['value'], 'confirmed') == 'True'):
-            return round(c['sim_t'] - t_req, 4)
-    return None
+    Returns a dict; a metric is left out if its evidence is missing."""
+    out = {}
+    t_goal = next((e['sim_t'] for e in events(wrows, '/experiment/event',
+                                              value_prefix='waypoint_start')
+                   if e['sim_t'] >= t_auto_request), None)
+    if t_goal is not None:
+        out['autonomy_request_to_goal_s'] = round(t_goal - t_auto_request, 4)
+        t_cmd = first_twist_above(cmd_vel, t_goal)
+        if t_cmd is not None:
+            out['autonomy_request_to_command_s'] = round(t_cmd - t_auto_request, 4)
+    t_rest = debounced_stop_time(odom, t_auto_request)
+    if t_rest is not None:
+        t_motion = first_moving_time(odom, t_rest)
+        if t_motion is not None:
+            out['autonomy_request_to_motion_s'] = round(t_motion - t_auto_request, 4)
+            if t_goal is not None:
+                out['goal_to_motion_s'] = round(t_motion - t_goal, 4)
+    return out
+
+
+def late_autonomous_commands(wrows, t_manual_request, t_auto_request):
+    """(issued, forwarded): non-zero autonomous commands issued after the
+    manual request, and non-zero commands sent to the robot before the manual
+    source issued its own first non-zero command (these could only have come
+    from the autonomous source)."""
+    def nonzero_times(topic):
+        return [d['sim_t'] for d in group_by_sample(wrows, topic)
+                if t_manual_request < d['sim_t'] < t_auto_request
+                and 'linear_x' in d and 'angular_z' in d and is_nonzero(d)]
+    manual = nonzero_times('/cmd_vel_teleop')
+    t_manual_start = manual[0] if manual else t_auto_request
+    forwarded = [t for t in nonzero_times('/cmd_vel') if t < t_manual_start]
+    return len(nonzero_times('/cmd_vel_auto')), len(forwarded)
 
 
 def nearest_sample_at_or_before(samples, t):
@@ -453,28 +447,14 @@ def _analyse_one_intervention(rows, t0, t1, out):
                 out['manual_manoeuvre_duration_s'] = round(td[-1]['sim_t'] - ts[0]['sim_t'], 4)
                 out['teleop_done_result'] = (parse_kv_to_end(td[-1]['value'], 'result')
                                               or td[-1]['value'])
-            t_resume = first_twist_above(cmd_vel, t_auto_request)
-            if t_resume is not None:
-                out['manual_to_auto_command_response_s'] = round(t_resume - t_auto_request, 4)
-            t_rm = first_moving_time(odom, t_auto_request)
-            if t_rm is not None:
-                out['motion_resume_latency_s'] = round(t_rm - t_auto_request, 4)
+            out.update(return_to_autonomy(wrows, odom, cmd_vel, t_auto_request))
+            issued, forwarded = late_autonomous_commands(
+                wrows, t_manual_request, t_auto_request)
+            out['late_auto_commands_issued'] = issued
+            out['late_auto_commands_forwarded'] = forwarded
             succ = [e for e in ends if e['sim_t'] >= t_auto_request and 'status=SUCCEEDED' in e['value']]
             if succ:
                 out['mission_recovery_time_s'] = round(succ[-1]['sim_t'] - t_auto_request, 4)
-
-    # ── MODE-CONFIRMATION latency (§24.15) -- /experiment/event only, and
-    # SEPARATE from the *_command_response_s / physical_stopping_* /
-    # motion_resume_latency_s metrics above. Fails closed (absent event ->
-    # metric simply not set). Computed independently of the /mode-derived
-    # t_manual_request / t_auto_request gates so a trace missing the raw
-    # /mode topic still yields these.
-    mc_manual = mode_confirmation_latency(wrows, 'manual')
-    if mc_manual is not None:
-        out['auto_to_manual_mode_confirmation_s'] = mc_manual
-    mc_auto = mode_confirmation_latency(wrows, 'auto')
-    if mc_auto is not None:
-        out['manual_to_auto_mode_confirmation_s'] = mc_auto
 
     iv_end = events(wrows, '/experiment/event', value_prefix='intervention_end')
     if iv_end:
@@ -746,6 +726,14 @@ def analyse_condition_c(rows, result):
             dist = round(math.hypot(p1[0] - p0[0], p1[1] - p0[1]), 4)
             result['post_failure_travel_distance_m'] = dist
             result['physical_stopping_distance_m'] = dist
+        # Same interval from odometry, which is recorded more often than the
+        # 20 Hz map pose and so is less affected by sampling.
+        o0 = nearest_sample_at_or_before(odom, t_loss)
+        o1 = nearest_sample_at_or_before(odom, t_physical_stop)
+        if o0 and o1 and 'pos_x' in o0 and 'pos_x' in o1:
+            result['post_failure_travel_distance_odom_m'] = round(math.hypot(
+                float(o1['pos_x']) - float(o0['pos_x']),
+                float(o1['pos_y']) - float(o0['pos_y'])), 4)
 
     # criterion 5 (blocker #1/#2): AUTO-retention from t_loss to the physical
     # stop, from POSITIVE multi-source evidence (auto_retention_proven) --
@@ -889,25 +877,21 @@ def main():
         for iv in ('b1', 'b2'):
             stops = [r[f'{iv}_physical_stopping_time_s'] for r in intervention
                      if f'{iv}_physical_stopping_time_s' in r]
-            resumes = [r[f'{iv}_manual_to_auto_command_response_s'] for r in intervention
-                       if f'{iv}_manual_to_auto_command_response_s' in r]
+            restarts = [r[f'{iv}_autonomy_request_to_motion_s'] for r in intervention
+                        if f'{iv}_autonomy_request_to_motion_s' in r]
             durs = [r[f'{iv}_manual_manoeuvre_duration_s'] for r in intervention
                     if f'{iv}_manual_manoeuvre_duration_s' in r]
-            a2m_conf = [r[f'{iv}_auto_to_manual_mode_confirmation_s'] for r in intervention
-                        if f'{iv}_auto_to_manual_mode_confirmation_s' in r]
-            m2a_conf = [r[f'{iv}_manual_to_auto_mode_confirmation_s'] for r in intervention
-                        if f'{iv}_manual_to_auto_mode_confirmation_s' in r]
+            issued = sum(r.get(f'{iv}_late_auto_commands_issued', 0) for r in intervention)
+            passed = sum(r.get(f'{iv}_late_auto_commands_forwarded', 0) for r in intervention)
             n_ok = sum(1 for r in intervention if r.get(f'{iv}_intervention_success') is True)
             def _stat(xs):
                 return (f'min={min(xs):.3f} max={max(xs):.3f} mean={sum(xs) / len(xs):.3f}'
                         if xs else 'n/a')
             print(f'  {iv.upper()}: success {n_ok}/{len(intervention)} | '
-                  f'stop_time {_stat(stops)} | resume_cmd {_stat(resumes)} | '
+                  f'stop_time {_stat(stops)} | request_to_motion {_stat(restarts)} | '
                   f'manoeuvre_dur {_stat(durs)}')
-            # §24.15: mode-CONFIRMATION latency -- distinct from resume_cmd
-            # (command output) / stop_time (physical) / motion-resume.
-            print(f'       mode_confirm A->M {_stat(a2m_conf)} | '
-                  f'mode_confirm M->A {_stat(m2a_conf)}')
+            print(f'      late autonomous commands: {issued} issued, '
+                  f'{passed} reached the robot')
         for r in intervention:
             if r.get('mission_success') is False:
                 print(f'  {r["trial_id"]}: FAIL — {r.get("scientific_failure_reason")}')
