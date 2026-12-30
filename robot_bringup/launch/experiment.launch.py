@@ -1,5 +1,5 @@
 """
-Start everything needed for the experiment (Conditions A, B and C).
+Start everything needed for the experiment (Conditions A to E).
 
 A launch file starts several ROS 2 programs (nodes) together. This one starts:
   - the simulator, the robot and the arbitration node
@@ -7,7 +7,7 @@ A launch file starts several ROS 2 programs (nodes) together. This one starts:
     with experiment:=true)
   - cmd_vel_gate, which cuts the command stream in Condition C
   - experiment_recorder, which saves the trial to event_csv_path
-  - teleop_sequence, the scripted operator for Condition B
+  - teleop_sequence, the scripted operator for Conditions B, D and E
   - keyboard_teleop instead of teleop_sequence, if scripted_teleop:=false
   - the two rocks and their contact sensors, if spawn_rock:=true
 
@@ -19,7 +19,12 @@ Arguments:
   event_csv_path  file for the recording. Set it for every real trial; the
                   default is only for trying the launch file out.
   scripted_teleop (default true)   use the scripted operator
-  spawn_rock      (default false)  add the rocks; true for Condition B only
+  spawn_rock      (default false)  add the rocks; true for Conditions B, D and E
+  manual_timeout  (default 0.0)    seconds without a manual command before the
+                  arbitration node stops the robot; 0 = off. It was off for
+                  Conditions A to C, stays off for D, and is 0.5 for E.
+  route_recovery  (default false)  passed on to navigation.launch.py; true for
+                  Condition D
   map_file, nav2                   passed on to navigation.launch.py
 
 Condition C (no rock):
@@ -41,6 +46,7 @@ from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -51,6 +57,8 @@ def generate_launch_description():
     spawn_rock = LaunchConfiguration('spawn_rock', default='false')
     map_file = LaunchConfiguration('map_file')
     nav2 = LaunchConfiguration('nav2', default='true')
+    manual_timeout = LaunchConfiguration('manual_timeout', default='0.0')
+    route_recovery = LaunchConfiguration('route_recovery', default='false')
 
     bringup_share = FindPackageShare('robot_bringup')
     farm_world_share = FindPackageShare('farm_world')
@@ -129,7 +137,10 @@ def generate_launch_description():
         executable='arbitration_node',
         name='arbitration_node',
         output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
+        parameters=[{
+            'use_sim_time': use_sim_time,
+            'manual_timeout': ParameterValue(manual_timeout, value_type=float),
+        }],
     )
 
     # 3. Command-stream gate (Condition C)
@@ -165,7 +176,7 @@ def generate_launch_description():
         condition=UnlessCondition(scripted_teleop),
     )
 
-    # 6. Scripted operator (Condition B)
+    # 6. Scripted operator (Conditions B, D and E)
     teleop_sequence = Node(
         package='robot_bringup',
         executable='teleop_sequence',
@@ -189,6 +200,7 @@ def generate_launch_description():
                     'map_file': map_file,
                     'nav2': nav2,
                     'experiment': 'true',
+                    'route_recovery': route_recovery,
                 }.items(),
             )
         ],
@@ -212,6 +224,12 @@ def generate_launch_description():
             default_value=os.path.expanduser(
                 '~/ros2_ws/src/nav2_config/maps/farm_map.yaml')),
         DeclareLaunchArgument('nav2', default_value='true'),
+        DeclareLaunchArgument('manual_timeout', default_value='0.0',
+                              description='seconds without a manual command before the '
+                                          'robot is stopped; 0 = off'),
+        DeclareLaunchArgument('route_recovery', default_value='false',
+                              description='true = send Nav2 recovery moves through the '
+                                          'arbitration node (Condition D)'),
         simulation,
         arbitration,
         gate,

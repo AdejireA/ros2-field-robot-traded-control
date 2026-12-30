@@ -8,6 +8,9 @@ Arguments:
   use_sim_time (default true)
   nav2         (default true)   false = start only slam_toolbox, for mapping
   experiment   (default false)  true = the setup used in the experiment
+  route_recovery (default false) true = with experiment:=true, also send Nav2's
+                                recovery moves (spin, back up) to the
+                                arbitration node; see below
 
 With a saved map, `experiment` also decides how the robot's position on the map
 is found:
@@ -30,6 +33,13 @@ the arbitration node's own output, so in AUTO it can send old commands back to
 /cmd_vel_auto after Nav2 has gone silent and hide the loss. In the experiment
 setup the smoother listens to Nav2 only, so closing the gate gives real silence.
 
+Recovery moves come from a separate Nav2 program, behavior_server. By default
+it sends them on /cmd_vel as plain Twist messages, a different type from the one
+the robot reads (TwistStamped), so they have no effect. That was the setup for
+Conditions A, B and C. In Condition D Nav2 keeps its goal during a takeover and
+may start a recovery, so route_recovery:=true sends those moves through the same
+chain as every other Nav2 command, where the arbitration node can block them.
+
 Install once:
   sudo apt install ros-jazzy-nav2-bringup ros-jazzy-slam-toolbox
 """
@@ -51,11 +61,13 @@ def launch_setup(context, *args, **kwargs):
     map_file          = LaunchConfiguration('map_file').perform(context)
     nav2_str          = LaunchConfiguration('nav2').perform(context)
     experiment_str    = LaunchConfiguration('experiment').perform(context)
+    recovery_str      = LaunchConfiguration('route_recovery').perform(context)
 
     use_sim_time = use_sim_time_str.lower() in ('true', '1')
     use_slam     = use_slam_str.lower() in ('true', '1')
     nav2_enabled = nav2_str.lower() in ('true', '1')
     experiment   = experiment_str.lower() in ('true', '1')
+    route_recovery = experiment and recovery_str.lower() in ('true', '1')
 
     params_file = PathJoinSubstitution(
         [FindPackageShare('nav2_config'), 'config', 'nav2_params.yaml']
@@ -143,7 +155,9 @@ def launch_setup(context, *args, **kwargs):
             name='behavior_server',
             namespace='',
             output='screen',
-            parameters=common,
+            parameters=common + (
+                [{'enable_stamped_cmd_vel': True}] if route_recovery else []),
+            remappings=[('cmd_vel', 'cmd_vel_nav_raw')] if route_recovery else [],
         )
     )
 
@@ -319,5 +333,8 @@ def generate_launch_description():
                               description='true = route Nav2 output through cmd_vel_gate '
                                           '(cmd_vel_nav) for the experiment instead of '
                                           'straight to cmd_vel_auto; see docstring'),
+        DeclareLaunchArgument('route_recovery', default_value='false',
+                              description='true = with experiment:=true, send Nav2 recovery '
+                                          'moves through the arbitration node (Condition D)'),
         OpaqueFunction(function=launch_setup),
     ])

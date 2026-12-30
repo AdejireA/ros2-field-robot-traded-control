@@ -5,6 +5,11 @@
 #
 # Usage:
 #   ./robot_bringup/scripts/run_formal_manual_batch.sh A 4 20
+#
+# Conditions A, B and C are the 60 trials in the paper and go to final_manual.
+# Conditions D and E came later and have their own folders. To practise first,
+# put PILOT=1 in front; the output then goes to a separate pilot folder:
+#   PILOT=1 ./robot_bringup/scripts/run_formal_manual_batch.sh D 1 2
 
 set -u
 
@@ -17,17 +22,15 @@ if [ ! -f "$REPO/robot_bringup/scripts/run_experiment.py" ]; then
 fi
 WS="$HOME/ros2_ws"
 
-OUT="$WS/experiment_output/final_manual"
-EVENTS="$OUT/events"
-LOGS="$OUT/logs"
-LAUNCH_LOGS="$OUT/launch_logs"
+OUT_NAME="final_manual"
+EXTRA_ARGS=()  # more arguments for experiment.launch.py
 
 COND="${1:-}"
 START="${2:-}"
 END="${3:-}"
 
 if [[ -z "$COND" || -z "$START" || -z "$END" ]]; then
-    echo "Usage: $0 A|B|C START END"
+    echo "Usage: $0 A|B|C|D|E START END"
     echo "Example: $0 A 4 20"
     exit 2
 fi
@@ -45,11 +48,32 @@ case "$COND" in
         CONDITION="deadman"
         SPAWN_ROCK="false"
         ;;
+    D)
+        CONDITION="active_goal"
+        SPAWN_ROCK="true"
+        OUT_NAME="followup_active_goal"
+        EXTRA_ARGS=(route_recovery:=true)
+        ;;
+    E)
+        CONDITION="manual_loss"
+        SPAWN_ROCK="true"
+        OUT_NAME="followup_manual_loss"
+        EXTRA_ARGS=(manual_timeout:=0.5)
+        ;;
     *)
-        echo "ERROR: condition must be A, B or C"
+        echo "ERROR: condition must be A, B, C, D or E"
         exit 2
         ;;
 esac
+
+if [[ "${PILOT:-0}" == "1" ]]; then
+    OUT_NAME="pilot_${OUT_NAME}"
+fi
+
+OUT="$WS/experiment_output/$OUT_NAME"
+EVENTS="$OUT/events"
+LOGS="$OUT/logs"
+LAUNCH_LOGS="$OUT/launch_logs"
 
 mkdir -p "$EVENTS" "$LOGS" "$LAUNCH_LOGS"
 
@@ -232,6 +256,7 @@ for N in $(seq "$START" "$END"); do
         spawn_rock:="$SPAWN_ROCK" \
         scripted_teleop:=true \
         event_csv_path:="$EVENT_CSV" \
+        ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
         >"$LAUNCH_LOG" 2>&1 &
 
     LAUNCH_PID=$!

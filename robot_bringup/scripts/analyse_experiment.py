@@ -28,7 +28,22 @@ Condition C (deadman)
   Success needs a full causal chain (causal_chain), not only a stopped robot.
   t_loss is the last /cmd_vel_auto message before the gate was confirmed
   closed. post_failure_travel_distance_m uses the estimated map pose and
-  post_failure_travel_distance_odom_m the odometry.
+  post_failure_travel_distance_odom_m the odometry. Both use the first
+  position recorded at or after each time.
+
+Condition D (active_goal)
+  The Condition B columns, plus a check of where every command to the robot came
+  from (command_sources). The trial passes only if Nav2 was still sending
+  non-zero commands after the takeover and none of them reached the robot
+  between the switch to MANUAL and the request for AUTO.
+  robot_commands_from_auto, _from_manual, _from_unknown: non-zero commands to
+    the robot in that time, by source.
+  auto_active_after_request_s: how long Nav2 kept sending non-zero commands.
+  handback_goal: 'kept' if the old goal continued, 'resent' if not.
+
+Condition E (manual_loss)
+  Like Condition C, but for the operator: t_loss is the last /cmd_vel_teleop
+  message before teleop_sequence went silent. The columns have the same names.
 
 Collisions
   The contact sensor reports only when something touches the rock, so an
@@ -117,7 +132,7 @@ def parse_kv_to_end(text, key):
 def nearest_pose(pose_samples, t):
     """(x, y) of the first position sample at or after time t, or the last one
     before t if there is none. pose_samples comes from group_by_sample(rows,
-    '/pose_map').
+    topic), where topic is '/pose_map' or '/odom'.
     """
     if not pose_samples:
         return None
@@ -269,31 +284,32 @@ def nearest_sample_at_or_after(samples, t):
     return after[0] if after else None
 
 
-def auto_retention_proven(mode_requests, current_mode_samples, t_start, t_end):
-    """Check that the robot stayed in AUTO from t_start to t_end.
+def auto_retention_proven(mode_requests, current_mode_samples, t_start, t_end, mode='auto'):
+    """Check that the robot stayed in AUTO, or in another `mode`, from t_start to
+    t_end.
 
     /current_mode arrives only about once a second, so a short window may
     contain no sample at all, and that proves nothing. The result is True only
     if:
 
-    - the last sample at or before t_start is 'auto'
+    - the last sample at or before t_start shows that mode
     - no other mode was requested during the window
     - no sample in the window shows another mode
-    - the next sample at or after t_end, if there is one, is also 'auto'
+    - the next sample at or after t_end, if there is one, also shows it
     Returns 'unknown' if there is not enough evidence.
     """
     before = nearest_sample_at_or_before(current_mode_samples, t_start)
-    if before is None or before.get('data') != 'auto':
+    if before is None or before.get('data') != mode:
         return 'unknown'
     for d in mode_requests:
-        if t_start < d['sim_t'] <= t_end and d.get('data') != 'auto':
+        if t_start < d['sim_t'] <= t_end and d.get('data') != mode:
             return False
     within = [d for d in current_mode_samples if t_start < d['sim_t'] <= t_end]
     for d in within:
-        if d.get('data') != 'auto':
+        if d.get('data') != mode:
             return False
     after = nearest_sample_at_or_after(current_mode_samples, t_end)
-    if after is not None and after.get('data') != 'auto':
+    if after is not None and after.get('data') != mode:
         return False
     return True
 
@@ -607,6 +623,109 @@ def analyse_collision(rows, result):
         else ('unknown' if any(c == 'unknown' for c in collisions) else False))
 
 
+# Condition D
+def command_sources(rows, t0, t1):
+    """Find where each non-zero /cmd_vel message between t0 and t1 came from.
+
+    The arbitration node passes messages on unchanged, so a command to the robot
+    has the same timestamp and values as the one it was copied from. Returns a
+    list of (time, source), where source is 'auto', 'manual' or 'unknown'. A
+    message that matches both counts as 'auto', so that a leak cannot be missed.
+    """
+    msgs = {}
+    for r in rows:
+        if r['topic'] in ('/cmd_vel', '/cmd_vel_auto', '/cmd_vel_teleop') and r['sim_t'] < t1:
+            m = msgs.setdefault((r['topic'], r['sample_id']),
+                                {'sim_t': r['sim_t'], 'stamp': r['header_stamp']})
+            m[r['field']] = r['value']
+    seen = {'/cmd_vel_auto': set(), '/cmd_vel_teleop': set()}
+    for (topic, _), m in msgs.items():
+        if topic in seen:
+            seen[topic].add((m['stamp'], m.get('linear_x'), m.get('angular_z')))
+    out = []
+    for (topic, _), m in msgs.items():
+        if (topic != '/cmd_vel' or m['sim_t'] <= t0
+                or 'linear_x' not in m or 'angular_z' not in m or not is_nonzero(m)):
+            continue
+        key = (m['stamp'], m['linear_x'], m['angular_z'])
+        source = ('auto' if key in seen['/cmd_vel_auto'] else
+                  'manual' if key in seen['/cmd_vel_teleop'] else 'unknown')
+        out.append((m['sim_t'], source))
+    return sorted(out)
+
+
+def _active_goal_checks(rows, t0, t1, sub):
+    """Add the Condition D columns for one takeover to `sub`. Returns the reason
+    the takeover fails, or None.
+    """
+    wrows = [r for r in rows if t0 <= r['sim_t'] < t1]
+    t_req, t_auto = sub.get('t_manual_request_s'), sub.get('t_auto_request_s')
+    if t_req is None or t_auto is None:
+        return 'takeover_incomplete'
+    if not events(wrows, '/experiment/event', value_prefix='intervention_goal_left_active'):
+        return 'goal_not_left_active'
+
+    active = [d['sim_t'] for d in group_by_sample(wrows, '/cmd_vel_auto')
+              if t_req < d['sim_t'] < t_auto and 'linear_x' in d and 'angular_z' in d
+              and is_nonzero(d)]
+    sub['auto_active_after_request_s'] = round(active[-1] - t_req, 4) if active else 0.0
+
+    # The node sends one zero command when it switches. Anything Nav2 gets
+    # through after that is a failure.
+    t_switch = first_twist_below(group_by_sample(wrows, '/cmd_vel'), t_req)
+    if t_switch is None:
+        return 'switch_to_manual_not_observed'
+    sources = [s for _, s in command_sources(wrows, t_switch, t_auto)]
+    for name in ('auto', 'manual', 'unknown'):
+        sub[f'robot_commands_from_{name}'] = sources.count(name)
+
+    ended = events(wrows, '/experiment/event', value_prefix='nav_goal_ended_during_manual')
+    if ended:
+        sub['nav_goal_ended_after_s'] = round(ended[0]['sim_t'] - t_req, 4)
+        sub['nav_goal_result_during_manual'] = parse_kv(ended[0]['value'], 'result')
+    hb = events(wrows, '/experiment/event', value_prefix='handback_goal')
+    state = parse_kv(hb[0]['value'], 'state') if hb else 'unknown'
+    sub['handback_goal'] = state
+    sub['goal_resent_after_handback'] = bool(
+        events(wrows, '/experiment/event', value_prefix='goal_resent_after_handback'))
+    if state == 'kept':
+        # The old goal just continues, so the times measured from a new goal in
+        # return_to_autonomy() do not apply. Use the first command that came
+        # from Nav2.
+        for k in ('autonomy_request_to_goal_s', 'autonomy_request_to_command_s',
+                  'autonomy_request_to_motion_s', 'goal_to_motion_s'):
+            sub.pop(k, None)
+        first = next((t for t, s in command_sources(wrows, t_auto, t1) if s == 'auto'), None)
+        if first is not None:
+            sub['autonomy_request_to_command_s'] = round(first - t_auto, 4)
+
+    if sub['robot_commands_from_auto'] or sub['robot_commands_from_unknown']:
+        return 'non_manual_command_reached_robot'
+    if not active:
+        return 'nav2_silent_during_takeover'
+    return None
+
+
+def analyse_condition_d(rows, result):
+    # Everything measured in Condition B, then the extra checks.
+    analyse_condition_b(rows, result)
+    failure = None
+    for iv_id, t0, t1 in _intervention_windows(rows):
+        prefix = f'{iv_id.lower()}_'
+        sub = {k[len(prefix):]: v for k, v in result.items() if k.startswith(prefix)}
+        old = set(sub)
+        reason = _active_goal_checks(rows, t0, t1, sub)
+        for k in old - set(sub):
+            del result[prefix + k]
+        for k, v in sub.items():
+            result[prefix + k] = v
+        if reason and failure is None:
+            failure = f'{iv_id}_{reason}'
+    if failure and result.get('mission_success') is True:
+        result['mission_success'] = False
+        result['scientific_failure_reason'] = failure
+
+
 # Condition C
 def analyse_condition_c(rows, result):
     odom = group_by_sample(rows, '/odom')
@@ -719,13 +838,12 @@ def analyse_condition_c(rows, result):
             result['post_failure_travel_distance_m'] = dist
             result['physical_stopping_distance_m'] = dist
         # The same distance from odometry, which is recorded more often than
-        # the 20 Hz map position.
-        o0 = nearest_sample_at_or_before(odom, t_loss)
-        o1 = nearest_sample_at_or_before(odom, t_physical_stop)
-        if o0 and o1 and 'pos_x' in o0 and 'pos_x' in o1:
-            result['post_failure_travel_distance_odom_m'] = round(math.hypot(
-                float(o1['pos_x']) - float(o0['pos_x']),
-                float(o1['pos_y']) - float(o0['pos_y'])), 4)
+        # the 20 Hz map position. The samples are chosen by the same rule.
+        o0 = nearest_pose(odom, t_loss)
+        o1 = nearest_pose(odom, t_physical_stop)
+        if o0 and o1:
+            result['post_failure_travel_distance_odom_m'] = round(
+                math.hypot(o1[0] - o0[0], o1[1] - o0[1]), 4)
 
     # The robot must stay in AUTO from the last command until it stops. If the
     # run itself reported that it was not in AUTO, the answer is False.
@@ -775,6 +893,88 @@ def analyse_condition_c(rows, result):
         result['causal_failure_reason'] = ','.join(fail_reasons) if fail_reasons else 'unknown_criterion_not_true'
 
 
+# Condition E
+def analyse_condition_e(rows, result):
+    """Check that losing the operator, and nothing else, stopped the robot."""
+    odom = group_by_sample(rows, '/odom')
+    pose_map = group_by_sample(rows, '/pose_map')
+    cmd_vel = group_by_sample(rows, '/cmd_vel')
+    teleop = group_by_sample(rows, '/cmd_vel_teleop')
+    silence = events(rows, '/experiment/event', value_prefix='manual_silence_start')
+    result['safety_stop_success'] = False
+    if not silence:
+        result['causal_failure_reason'] = result.get('reason') or 'operator_never_went_silent'
+        return
+    t_silence = silence[0]['sim_t']
+    t_loss = last_twist_before(teleop, t_silence)
+    if t_loss is None:
+        result['causal_failure_reason'] = 'no_manual_command_before_silence'
+        return
+    result['t_loss_s'] = round(t_loss, 4)
+    end = events(rows, '/experiment/event', value_prefix='post_measurement_end_silence_requested')
+    t_end = end[0]['sim_t'] if end else float('inf')
+
+    checks = []  # (check, result, reason if it fails)
+    speed = speed_just_before(odom, t_loss)
+    if speed is not None:
+        result['speed_at_loss_mps'] = round(speed[0], 4)
+    checks.append(('moving_before_loss',
+                   speed is not None and abs(speed[0]) > THETA_LIN_MOVING,
+                   'not_moving_before_loss'))
+    # Nav2 must be out of the picture: its goal was cancelled before the takeover.
+    checks.append(('nav_goal_cancelled',
+                   bool(events(rows, '/experiment/event',
+                               value_prefix='intervention_nav_cancel_confirmed')),
+                   'nav_goal_not_cancelled'))
+    checks.append(('operator_stayed_silent',
+                   not any(t_silence <= d['sim_t'] < t_end for d in teleop),
+                   'manual_command_after_silence'))
+
+    t_zero = first_twist_below(cmd_vel, t_loss)
+    t_stop = debounced_stop_time(odom, t_zero) if t_zero is not None else None
+    if t_zero is not None and t_zero >= t_end:
+        t_zero = t_stop = None  # this zero came from the end of the measurement
+    checks.append(('safety_zero_observed', t_zero is not None, 'safety_zero_not_observed'))
+    if t_zero is not None:
+        dt = round(t_zero - t_loss, 4)
+        result['t_safety_zero_s'] = round(t_zero, 4)
+        result['manual_loss_command_response_s'] = dt
+        checks.append(('not_before_timeout', dt >= DEADMAN_TIMEOUT_FLOOR_S,
+                       'stopped_before_timeout'))
+    warned = any(t_loss < r['sim_t'] < t_end
+                 for r in events(rows, '/rosout', field='arbitration_node')
+                 if 'No /cmd_vel_teleop received' in r['value'])
+    checks.append(('timeout_evidence_observed', warned, 'timeout_not_observed'))
+
+    checks.append(('physical_stop_before_end', t_stop is not None and t_stop < t_end,
+                   'physical_stop_not_observed'))
+    if t_stop is not None:
+        result['t_physical_stop_s'] = round(t_stop, 4)
+        result['manual_loss_stop_after_zero_s'] = round(t_stop - t_zero, 4)
+        result['manual_loss_total_stop_s'] = round(t_stop - t_loss, 4)
+        for samples, column in ((pose_map, 'post_failure_travel_distance_m'),
+                                (odom, 'post_failure_travel_distance_odom_m')):
+            p0, p1 = nearest_pose(samples, t_loss), nearest_pose(samples, t_stop)
+            if p0 and p1:
+                result[column] = round(math.hypot(p1[0] - p0[0], p1[1] - p0[1]), 4)
+
+    mode_ok = auto_retention_proven(
+        group_by_sample(rows, '/mode'), group_by_sample(rows, '/current_mode'),
+        t_loss, t_stop if t_stop is not None else t_loss, mode='manual')
+    checks.append(('mode_remained_manual', mode_ok, 'manual_retention_not_proven'))
+
+    analyse_collision(rows, result)
+    checks.append(('no_rock_contact', result['robot_rock_collision'] is False,
+                   'robot_rock_collision' if result['robot_rock_collision'] is True
+                   else 'collision_sensor_unavailable'))
+
+    result['causal_chain'] = ';'.join(f'{name}={ok}' for name, ok, _ in checks)
+    failed = [reason for _, ok, reason in checks if ok is not True]
+    result['safety_stop_success'] = not failed
+    if failed:
+        result['causal_failure_reason'] = ','.join(failed)
+
+
 def analyse_trial(csv_path):
     rows = load_events(csv_path)
     trial_id = os.path.splitext(os.path.basename(csv_path))[0]
@@ -798,6 +998,10 @@ def analyse_trial(csv_path):
         analyse_condition_b(rows, result)
     elif condition == 'deadman':
         analyse_condition_c(rows, result)
+    elif condition == 'active_goal':
+        analyse_condition_d(rows, result)
+    elif condition == 'manual_loss':
+        analyse_condition_e(rows, result)
     else:
         result['note'] = 'condition not identified from trial_start event — no metrics computed'
 
@@ -883,6 +1087,52 @@ def main():
         for r in intervention:
             if r.get('mission_success') is False:
                 print(f'  {r["trial_id"]}: FAIL — {r.get("scientific_failure_reason")}')
+
+    print_active_goal_summary(by_cond.get('active_goal', []))
+    print_manual_loss_summary(by_cond.get('manual_loss', []))
+
+
+def _min_max_mean(rs, column):
+    xs = [r[column] for r in rs if column in r]
+    if not xs:
+        return 'n/a'
+    return f'min={min(xs):.3f} max={max(xs):.3f} mean={sum(xs) / len(xs):.3f} (n={len(xs)})'
+
+
+def print_active_goal_summary(rs):
+    if not rs:
+        return
+    n_ok = sum(1 for r in rs if r.get('mission_success') is True)
+    print(f'active_goal: {n_ok}/{len(rs)} pass all checks')
+    for iv in ('b1', 'b2'):
+        def total(column):
+            return sum(r.get(f'{iv}_{column}', 0) for r in rs)
+        kept = sum(1 for r in rs if r.get(f'{iv}_handback_goal') == 'kept')
+        print(f'  {iv.upper()}: Nav2 sent {total("late_auto_commands_issued")} non-zero commands '
+              f'during manual control; robot received {total("robot_commands_from_auto")} of them, '
+              f'{total("robot_commands_from_manual")} from the operator, '
+              f'{total("robot_commands_from_unknown")} unknown')
+        print(f'      Nav2 kept sending for, s: '
+              f'{_min_max_mean(rs, f"{iv}_auto_active_after_request_s")}')
+        print(f'      old goal still running at hand-back: {kept}/{len(rs)} | stop_time '
+              f'{_min_max_mean(rs, f"{iv}_physical_stopping_time_s")}')
+    for r in rs:
+        if r.get('mission_success') is not True:
+            print(f'  {r["trial_id"]}: FAIL - {r.get("scientific_failure_reason")}')
+
+
+def print_manual_loss_summary(rs):
+    if not rs:
+        return
+    n_ok = sum(1 for r in rs if r.get('safety_stop_success') is True)
+    print(f'manual_loss: {n_ok}/{len(rs)} pass all checks')
+    for label, column in (('last command to zero, s', 'manual_loss_command_response_s'),
+                          ('last command to rest, s', 'manual_loss_total_stop_s'),
+                          ('distance (odometry), m', 'post_failure_travel_distance_odom_m')):
+        print(f'  {label}: {_min_max_mean(rs, column)}')
+    for r in rs:
+        if r.get('safety_stop_success') is not True:
+            print(f'  {r["trial_id"]}: FAIL - {r.get("causal_failure_reason")}')
 
 
 if __name__ == '__main__':

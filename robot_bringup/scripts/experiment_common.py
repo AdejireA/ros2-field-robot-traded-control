@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Settings shared by the experiment scripts (Conditions A, B and C).
+Settings shared by the experiment scripts (Conditions A to E).
 
 The route, the positions of the rocks, the time limits and the thresholds are
 kept here so that run_experiment.py, teleop_sequence.py, reset_trial.py and
@@ -294,6 +294,23 @@ GATE_CLOSE_TRIGGER_Y = 0.0  # m
 # the robot is close to it.
 GATE_CLOSE_CORRIDOR_X = CORRIDOR2_X
 GATE_CLOSE_CORRIDOR_X_TOLERANCE = 1.0  # m
+
+# Condition E: the operator goes silent
+#
+# Manual command timeout used for Condition E. experiment.launch.py passes it to
+# the arbitration node (manual_timeout); this copy is only for comparing
+# measured values with the expected one.
+ARBITRATION_MANUAL_TIMEOUT = 0.5  # s
+
+# The scripted operator stops sending commands during this phase, once the phase
+# has lasted this long. The robot is then driving straight, right beside the
+# rock in Corridor 1.
+MANUAL_LOSS_PHASE = 'ADVANCE_CLEAR'
+MANUAL_LOSS_AFTER_S = 2.0
+MANUAL_LOSS_INTERVENTION_ID = 'B1'
+# Longest wait for the robot to stop after the operator goes silent, in real
+# seconds. If it is still moving after this, the trial fails.
+MANUAL_LOSS_STOP_WAIT_S = 5.0
 
 
 class MapPoseTracker:

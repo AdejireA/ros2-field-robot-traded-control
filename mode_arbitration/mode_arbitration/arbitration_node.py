@@ -14,9 +14,16 @@ Sends:
   /cmd_vel         geometry_msgs/TwistStamped  commands to the robot
   /current_mode    std_msgs/String             the current mode, once a second
 
-The node starts in MANUAL. In AUTO, if no command arrives from Nav2 for
-AUTO_TIMEOUT seconds, it stops the robot and logs a warning. MANUAL has no
-timeout.
+The node starts in MANUAL. It stops the robot and logs a warning if the source
+in control goes silent:
+  in AUTO    after AUTO_TIMEOUT seconds without a Nav2 command
+  in MANUAL  after `manual_timeout` seconds without an operator command
+
+manual_timeout is a ROS parameter (default 0.5). Setting it to 0 turns the
+manual timeout off, as it was for the 60 trials of Conditions A, B and C.
+
+A manual command left over from an earlier takeover is discarded when MANUAL
+starts, so it cannot move the robot again.
 
 To change mode from a terminal:
   ros2 topic pub /mode std_msgs/msg/String "data: 'auto'"
@@ -30,6 +37,7 @@ from geometry_msgs.msg import TwistStamped
 from std_msgs.msg import String
 
 AUTO_TIMEOUT = 0.5  # seconds without a Nav2 command before the robot is stopped
+MANUAL_TIMEOUT = 0.5  # the same for the operator; default of `manual_timeout`
 
 
 class ArbMode:
@@ -47,6 +55,10 @@ class ArbitrationNode(Node):
         self._auto_cmd   = TwistStamped()
         self._teleop_cmd = TwistStamped()
         self._last_auto_time: float = 0.0  # seconds
+        self._last_teleop_time: float = 0.0  # 0 until this takeover's first command
+
+        self.declare_parameter('manual_timeout', MANUAL_TIMEOUT)
+        self._manual_timeout = float(self.get_parameter('manual_timeout').value)
 
         # Subscriptions
         self.create_subscription(String,       '/mode',           self._mode_cb,   10)
@@ -66,7 +78,8 @@ class ArbitrationNode(Node):
         self.create_timer(1.0,  self._status_cb)
 
         self.get_logger().info(
-            'ArbitrationNode ready — default mode: MANUAL\n'
+            'ArbitrationNode ready — default mode: MANUAL, manual timeout: '
+            f'{self._manual_timeout} s (0 = off)\n'
             '  Switch: ros2 topic pub /mode std_msgs/msg/String "data: \'auto\'"'
         )
 
@@ -91,8 +104,12 @@ class ArbitrationNode(Node):
             )
             self._mode = requested
             if requested == ArbMode.MANUAL:
-                # Stop the robot as soon as the operator takes over
-                self._cmd_pub.publish(self._stamped_stop())
+                # Stop the robot as soon as the operator takes over, and forget
+                # the last command of any earlier takeover.
+                stop = self._stamped_stop()
+                self._teleop_cmd = stop
+                self._last_teleop_time = 0.0
+                self._cmd_pub.publish(stop)
 
     def _auto_cb(self, msg: TwistStamped):
         self._auto_cmd = msg
@@ -100,6 +117,7 @@ class ArbitrationNode(Node):
 
     def _teleop_cb(self, msg: TwistStamped):
         self._teleop_cmd = msg
+        self._last_teleop_time = self.get_clock().now().nanoseconds * 1e-9
 
     # Pass on the command from the source in control
 
@@ -117,6 +135,16 @@ class ArbitrationNode(Node):
                 return
             self._cmd_pub.publish(self._auto_cmd)
         else:
+            now = self.get_clock().now().nanoseconds * 1e-9
+            if (self._manual_timeout > 0.0 and self._last_teleop_time > 0.0 and
+                    now - self._last_teleop_time > self._manual_timeout):
+                self.get_logger().warn(
+                    'No /cmd_vel_teleop received for '
+                    f'{self._manual_timeout} s — stopping robot.',
+                    throttle_duration_sec=2.0,
+                )
+                self._cmd_pub.publish(self._stamped_stop())
+                return
             self._cmd_pub.publish(self._teleop_cmd)
 
     def _status_cb(self):

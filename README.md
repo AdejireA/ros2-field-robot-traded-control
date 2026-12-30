@@ -104,7 +104,7 @@ The route and the field dimensions are in `experiment_common.py`.
 | B | `intervention` | A rock that is not on the map blocks Corridors 1 and 3. At each one the Nav2 goal is cancelled, manual mode is requested, `teleop_sequence` drives around the rock, and Nav2 resumes |
 | C | `deadman` | In Corridor 2, while the robot is moving, `cmd_vel_gate` stops forwarding Nav2 commands. The trial ends when the robot has stopped |
 
-Each condition has 20 accepted trials, and the whole stack was restarted before
+Conditions A, B and C each have 20 accepted trials, and the whole stack was restarted before
 every trial. In Condition B a program takes the operator's place so that every
 takeover follows the same procedure. It uses the same topic as the keyboard.
 
@@ -128,7 +128,7 @@ Mean ± sample standard deviation, in simulation time.
 | Autonomy request to motion | 1.10 ± 0.25 s |
 | Command loss to zero command | 0.527 ± 0.018 s |
 | Command loss to rest | 0.553 ± 0.018 s |
-| Distance after command loss | 0.177 ± 0.020 m (estimated pose), 0.183 ± 0.007 m (odometry) |
+| Distance after command loss | 0.177 ± 0.020 m (estimated pose), 0.177 ± 0.008 m (odometry) |
 
 One row per trial is in
 [`results/final/trial_summary.csv`](results/final/trial_summary.csv). The top of
@@ -136,6 +136,21 @@ One row per trial is in
 the columns. The raw recordings of all 60 trials and the ten rejected attempts are
 in the [`raw-data`](https://github.com/AdejireA/ros2-field-robot-traded-control/releases/tag/raw-data)
 release.
+
+### Follow-up conditions
+
+These two were added after the 60 trials. They have not been run yet, so there
+are no results for them here.
+
+| Condition | Script name | What happens |
+|---|---|---|
+| D | `active_goal` | Same as B, but the Nav2 goal is not cancelled. Nav2 keeps sending commands while `teleop_sequence` drives, and the arbitration node has to block them |
+| E | `manual_loss` | Beside the rock in Corridor 1, `teleop_sequence` stops sending commands without a final zero. The manual timeout has to stop the robot, and the trial ends there |
+
+The arbitration node now has a manual timeout, set by the `manual_timeout`
+parameter (0.5 s, 0 = off). It also discards a leftover manual command at the
+start of each takeover. `experiment.launch.py` turns the timeout off by default,
+as it was for A, B and C. The batch script turns it on for E only.
 
 ### Run it
 
@@ -159,9 +174,22 @@ Full set, as used for the 60 trials:
 ./robot_bringup/scripts/run_formal_manual_batch.sh C 1 20
 ```
 
+Follow-up conditions, starting with two pilot trials of each:
+
+```bash
+PILOT=1 ./robot_bringup/scripts/run_formal_manual_batch.sh D 1 2
+PILOT=1 ./robot_bringup/scripts/run_formal_manual_batch.sh E 1 2
+./robot_bringup/scripts/run_formal_manual_batch.sh D 1 20
+./robot_bringup/scripts/run_formal_manual_batch.sh E 1 20
+```
+
+They are saved in `followup_active_goal` and `followup_manual_loss`, and pilot
+trials in folders starting with `pilot_`, all under
+`~/ros2_ws/experiment_output/`.
+
 **The batch script force-stops every Gazebo, Nav2 and `ros2 launch` process on
-the computer before each trial.** Output goes to
-`~/ros2_ws/experiment_output/final_manual/`. The script does not overwrite an
+the computer before each trial.** Output for A, B
+and C goes to `~/ros2_ws/experiment_output/final_manual/`. The script does not overwrite an
 existing trial, and it stops at the first failure.
 
 `run_experiment_trials.sh` is an alternative runner with stricter readiness
@@ -184,6 +212,7 @@ output directory. Copy it to `results/final/` to plot new data.
 ```bash
 cd robot_bringup/test
 python3 test_handback_metrics.py
+python3 test_followup_metrics.py
 python3 test_reconcile_trial_index.py
 ./test_header_match.sh
 
@@ -192,6 +221,7 @@ python3 test_experiment_launch_teleop_authority.py
 python3 test_run_experiment_teardown.py
 python3 test_run_intervention_nav_cancel.py
 python3 test_teleop_sequence_fail_closed.py
+python3 test_followup_conditions.py
 ```
 
 ## Limitations

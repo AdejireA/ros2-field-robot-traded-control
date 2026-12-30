@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-run_experiment: run one trial of Condition A, B or C.
+run_experiment: run one trial of Condition A, B, C, D or E.
 
 Route. Fifteen waypoints: north through Corridor 1, south through 2, north
 through 3, south through 4, then back along the south headland to HOME.
@@ -26,6 +26,18 @@ CLOSED before it logs the loss. Any later /cmd_vel_auto message makes the
 trial invalid (gate_leak_after_close). The Nav2 goal is cancelled only after
 the stop has been measured.
 
+Condition D (active_goal). The same two takeovers as Condition B, but step 1 is
+left out: MANUAL is requested while Nav2 is still working on its goal and still
+sending commands. Nav2 may give up on the goal while the operator drives. At the
+hand-back the old goal continues if it is still running; if not, a new goal is
+sent. The handback_goal event says which happened. If a goal that was kept ends
+without success after the hand-back, a new one is sent once.
+
+Condition E (manual_loss). The takeover in Corridor 1 starts as in Condition B.
+Beside the rock, teleop_sequence stops sending commands without a final zero.
+The arbitration node's manual timeout must stop the robot. The trial ends there,
+like Condition C. It needs manual_timeout:=0.5 in the launch command.
+
 Frames. Triggers and positions are compared with the map-frame pose from tf2,
 not with raw /odom.
 
@@ -36,9 +48,13 @@ Usage:
   python3 run_experiment.py --condition reference    --trial-id A_01
   python3 run_experiment.py --condition intervention --trial-id B_01
   python3 run_experiment.py --condition deadman      --trial-id C_01
+  python3 run_experiment.py --condition active_goal  --trial-id D_01
+  python3 run_experiment.py --condition manual_loss  --trial-id E_01
 
-experiment.launch.py must already be running, with spawn_rock:=true for
-Condition B.
+experiment.launch.py must already be running, with these arguments:
+  B  spawn_rock:=true
+  D  spawn_rock:=true route_recovery:=true
+  E  spawn_rock:=true manual_timeout:=0.5
 
 Exit codes: 0 = SUCCESS, 1 = FAIL or UNKNOWN, 3 = DIAGNOSTIC_STOP. Codes 0 and
 1 are the live verdict; analyse_experiment.py makes the final one from the
@@ -236,6 +252,8 @@ class ExperimentMonitor(Node):
         self._teleop_trigger_pub = self.create_publisher(String, '/teleop_sequence/trigger', 10)
         self._teleop_done = None
         self.create_subscription(String, '/teleop_sequence/done', self._teleop_done_cb, 10)
+        self._teleop_phase = None
+        self.create_subscription(String, '/teleop_sequence/phase', self._teleop_phase_cb, 10)
 
     # Subscriptions
     def _mode_cb(self, msg):
@@ -273,6 +291,9 @@ class ExperimentMonitor(Node):
 
     def _teleop_done_cb(self, msg):
         self._teleop_done = msg.data
+
+    def _teleop_phase_cb(self, msg):
+        self._teleop_phase = msg.data
 
     def _recorder_status_cb(self, msg):
         self._recorder_status = msg.data.strip()
@@ -406,7 +427,57 @@ class ExperimentMonitor(Node):
         self.log('gate_close_NOT_confirmed (timeout waiting for /gate/state)')
         return False
 
-    def run_teleop_sequence(self, iv=None, timeout=None):
+    def _start_teleop(self, iv, extra=''):
+        """Log teleop_start and trigger the scripted drive. `extra` holds more
+        key=value settings for teleop_sequence.
+        """
+        self._teleop_done = None
+        self._teleop_phase = None
+        t_start = self._now()
+        iv_id = iv['id'] if iv else 'B?'
+        self.log(f'teleop_start intervention_id={iv_id} t_sim={t_start:.4f}')
+        t = String()
+        if iv is not None:
+            t.data = (f"start_bypass corridor_x={iv['corridor_x']} "
+                      f"bypass_offset_x={iv['bypass_offset_x']} "
+                      f"obstruction_y={iv['centre'][1]} intervention_id={iv['id']}")
+        else:
+            t.data = 'start_bypass'
+        if extra:
+            t.data += ' ' + extra
+        self._teleop_trigger_pub.publish(t)
+        return iv_id
+
+    def start_teleop_until_silent(self, iv, phase, after_s, timeout=None):
+        """Condition E: start the scripted drive and wait until it goes silent.
+        Returns (True, '') or (False, reason).
+        """
+        if timeout is None:
+            timeout = ec.TELEOP_OUTER_TIMEOUT_S
+        self._start_teleop(iv, f'silence_phase={phase} silence_after_s={after_s}')
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self._teleop_phase == 'SILENT':
+                return True, ''
+            if self._teleop_done is not None:
+                return False, f'teleop_ended_before_silence ({self._teleop_done})'
+            time.sleep(0.01)
+        return False, 'operator_never_went_silent'
+
+    def end_teleop_silence(self, timeout=3.0):
+        """Make a silent teleop_sequence send a zero command and go idle.
+        Returns True once it has confirmed. Harmless if it is not silent.
+        """
+        self._teleop_done = None
+        msg = String()
+        msg.data = 'end_silence'
+        self._teleop_trigger_pub.publish(msg)
+        deadline = time.time() + timeout
+        while self._teleop_done is None and time.time() < deadline:
+            time.sleep(0.02)
+        return self._teleop_done is not None
+
+    def run_teleop_sequence(self, iv=None, timeout=None, poll_fn=None):
         """Start the scripted drive around the rock and wait for it to finish.
 
         teleop_start and teleop_done are logged so that the analysis can time
@@ -415,7 +486,8 @@ class ExperimentMonitor(Node):
         `iv` is one entry of experiment_common.INTERVENTIONS (B1 or B2). It
         gives the corridor position, so the same manoeuvre works in both
         corridors. With iv=None the plain 'start_bypass' message is sent, for
-        manual checks.
+        manual checks. `poll_fn`, if given, is called on every pass of the
+        waiting loop.
 
         The default wait, ec.TELEOP_OUTER_TIMEOUT_S, is longer than all the
         manoeuvre's phases added together, so it cannot run out while the robot
@@ -429,20 +501,11 @@ class ExperimentMonitor(Node):
         """
         if timeout is None:
             timeout = ec.TELEOP_OUTER_TIMEOUT_S
-        self._teleop_done = None
-        t_start = self._now()
-        iv_id = iv['id'] if iv else 'B?'
-        self.log(f'teleop_start intervention_id={iv_id} t_sim={t_start:.4f}')
-        t = String()
-        if iv is not None:
-            t.data = (f"start_bypass corridor_x={iv['corridor_x']} "
-                      f"bypass_offset_x={iv['bypass_offset_x']} "
-                      f"obstruction_y={iv['centre'][1]} intervention_id={iv['id']}")
-        else:
-            t.data = 'start_bypass'
-        self._teleop_trigger_pub.publish(t)
+        iv_id = self._start_teleop(iv)
         deadline = time.time() + timeout
         while self._teleop_done is None and time.time() < deadline:
+            if poll_fn is not None:
+                poll_fn()
             time.sleep(0.05)
         result = self._teleop_done or 'TIMEOUT (no /teleop_sequence/done)'
         self.log(f'teleop_done intervention_id={iv_id} result={result}')
@@ -460,6 +523,11 @@ def run_waypoint(nav, mon, label, x, y, yaw, monitor_fn=None):
     mon.log(f'waypoint_start {label} target=({x},{y},yaw={yaw:.3f})')
     nav.goToPose(goal)
     mon.mark_nav_goal_active()
+    return _wait_for_goal(nav, mon, label, monitor_fn)
+
+
+def _wait_for_goal(nav, mon, label, monitor_fn=None):
+    """Wait for the goal Nav2 is working on. See run_waypoint()."""
     triggered = False
     while not nav.isTaskComplete():
         if monitor_fn is not None and monitor_fn():
@@ -642,30 +710,11 @@ def perform_shutdown_cleanup(nav, mon, trigger_reason):
         print(f'[run_experiment] shutdown_cleanup: unexpected error (ignored): {e}')
 
 
-def run_intervention(nav, mon, mode_pub, route, iv):
-    """Carry out one operator takeover in Condition B.
-
-    It runs twice per trial: B1 in Corridor 1 and B2 in Corridor 3. Only the
-    positions in `iv` differ. The steps are:
-
-    1. Drive towards the rock under Nav2 until the trigger point.
-    2. Cancel the Nav2 goal and wait for confirmation.
-    3. Switch to MANUAL and run the scripted drive around the rock.
-    4. Switch back to AUTO and send Nav2 a new goal for the same leg.
-
-    The goal is cancelled first because Nav2 would otherwise keep working on it
-    during the manual drive and could start its recovery behaviours.
-
-    If the cancellation is not confirmed, or the manual drive does not report
-    'done success', the trial fails and the robot is stopped. Control is not
-    returned to Nav2 in either case. The reasons are 'nav_cancel_timeout' and
-    'teleop_sequence_failed_<phase>'.
-
-    intervention_start and intervention_end events mark each takeover so that
-    the analysis can tell B1 from B2. Returns (ok, reason).
+def _drive_to_takeover(nav, mon, route, iv):
+    """Drive towards the rock under Nav2 until the trigger point. The Nav2 goal
+    is still running when this returns. Returns (ok, reason).
     """
-    leg_idx = ec.route_index(route, iv['monitored_leg'])
-    label, x, y, yaw = route[leg_idx]
+    label, x, y, yaw = route[ec.route_index(route, iv['monitored_leg'])]
     ocx, ocy = iv['centre']
     mon.log(f"intervention_start intervention_id={iv['id']} corridor={iv['corridor']} "
             f"rock_entity={iv['rock_entity']} monitored_leg={label} "
@@ -685,12 +734,17 @@ def run_intervention(nav, mon, mode_pub, route, iv):
         r = f'trigger_never_fired_{status}'
         mon.log(f"intervention_end intervention_id={iv['id']} outcome=FAIL reason={r}")
         return False, r
+    return True, ''
 
-    # Cancel the Nav2 goal and wait for confirmation before switching to
-    # MANUAL. If it is not confirmed, the takeover does not go ahead.
+
+def _cancel_goal_for_takeover(nav, mon, iv):
+    """Cancel the Nav2 goal and wait for confirmation. If it is not confirmed
+    the robot is stopped and the takeover must not go ahead. Returns
+    (ok, reason).
+    """
     t_cancel_req = mon._now()
     mon.log(f"intervention_nav_cancel_requested intervention_id={iv['id']} "
-            f"active_goal={label} t_sim={t_cancel_req:.4f} "
+            f"active_goal={iv['monitored_leg']} t_sim={t_cancel_req:.4f} "
             f"{mon.pose_log_fields()} speed={mon.speed_body():.3f}")
     try:
         nav.cancelTask()
@@ -722,10 +776,77 @@ def run_intervention(nav, mon, mode_pub, route, iv):
     mon.log(f"intervention_nav_cancel_confirmed intervention_id={iv['id']} "
             f"elapsed_s={cancel_elapsed:.3f} {mon.pose_log_fields()} "
             f"speed={mon.speed_body():.3f}")
+    return True, ''
 
-    # The goal is cancelled, so it is now safe to switch to MANUAL.
-    mon.set_mode(mode_pub, 'manual')
-    teleop_result = mon.run_teleop_sequence(iv=iv)
+
+class _GoalWatcher:
+    """Condition D: notices when Nav2 ends its goal while the operator is
+    driving, and logs it once.
+    """
+
+    def __init__(self, nav, mon, iv):
+        self._nav, self._mon, self._iv = nav, mon, iv
+        self.result = None  # None while the goal is still running
+
+    def poll(self):
+        if self.result is not None or not self._nav.isTaskComplete():
+            return
+        self.result = getattr(self._nav.getResult(), 'name', 'UNKNOWN')
+        self._mon.mark_nav_goal_inactive()
+        self._mon.log(f"nav_goal_ended_during_manual intervention_id={self._iv['id']} "
+                      f"result={self.result} t_sim={self._mon._now():.4f}")
+
+
+def run_intervention(nav, mon, mode_pub, route, iv, keep_goal=False):
+    """Carry out one operator takeover in Condition B, or in Condition D with
+    keep_goal=True.
+
+    It runs twice per trial: B1 in Corridor 1 and B2 in Corridor 3. Only the
+    positions in `iv` differ. The steps are:
+
+    1. Drive towards the rock under Nav2 until the trigger point.
+    2. Cancel the Nav2 goal and wait for confirmation.
+    3. Switch to MANUAL and run the scripted drive around the rock.
+    4. Switch back to AUTO and send Nav2 a new goal for the same leg.
+
+    The goal is cancelled first because Nav2 would otherwise keep working on it
+    during the manual drive and could start its recovery behaviours. Condition D
+    leaves step 2 out on purpose, to test exactly that case. At the hand-back
+    its old goal continues if Nav2 is still working on it, and a new goal is
+    sent only if it is not.
+
+    If the cancellation is not confirmed, or the manual drive does not report
+    'done success', the trial fails and the robot is stopped. Control is not
+    returned to Nav2 in either case. The reasons are 'nav_cancel_timeout' and
+    'teleop_sequence_failed_<phase>'.
+
+    intervention_start and intervention_end events mark each takeover so that
+    the analysis can tell B1 from B2. Returns (ok, reason).
+    """
+    label, x, y, yaw = route[ec.route_index(route, iv['monitored_leg'])]
+    ok, r = _drive_to_takeover(nav, mon, route, iv)
+    if not ok:
+        return False, r
+
+    watcher = None
+    if keep_goal:
+        watcher = _GoalWatcher(nav, mon, iv)
+        mon.log(f"intervention_goal_left_active intervention_id={iv['id']} "
+                f"active_goal={label} {mon.pose_log_fields()} speed={mon.speed_body():.3f}")
+        if not mon.set_mode(mode_pub, 'manual'):
+            # Nav2 is still driving towards the rock, so stop here.
+            r = 'manual_mode_not_confirmed'
+            perform_shutdown_cleanup(nav, mon, f"{iv['id']}_{r}")
+            mon.log(f"intervention_end intervention_id={iv['id']} outcome=FAIL reason={r}")
+            return False, r
+        teleop_result = mon.run_teleop_sequence(iv=iv, poll_fn=watcher.poll)
+    else:
+        ok, r = _cancel_goal_for_takeover(nav, mon, iv)
+        if not ok:
+            return False, r
+        # The goal is cancelled, so it is now safe to switch to MANUAL.
+        mon.set_mode(mode_pub, 'manual')
+        teleop_result = mon.run_teleop_sequence(iv=iv)
 
     # No answer arrived in time, so the scripted drive may still be moving the
     # robot. Handing back to Nav2 now would put two controllers in charge at
@@ -755,18 +876,81 @@ def run_intervention(nav, mon, mode_pub, route, iv):
                 f"teleop_result=\"{teleop_result}\"")
         return False, r
 
-    mon.set_mode(mode_pub, 'auto')
-    time.sleep(0.5)
+    if keep_goal:
+        status2 = _hand_back_active_goal(nav, mon, mode_pub, iv, watcher, label, x, y, yaw)
+    else:
+        mon.set_mode(mode_pub, 'auto')
+        time.sleep(0.5)
 
-    # The old goal was cancelled at the trigger, so this is a new goal for the
-    # same leg. It is sent only after the robot has passed the rock.
-    status2, _ = run_waypoint(nav, mon, label + '_resume', x, y, yaw)
+        # The old goal was cancelled at the trigger, so this is a new goal for
+        # the same leg. It is sent only after the robot has passed the rock.
+        status2, _ = run_waypoint(nav, mon, label + '_resume', x, y, yaw)
     if status2 != 'SUCCEEDED':
         ok, r = False, f'resume_{status2}'
     else:
         ok, r = True, ''
     mon.log(f"intervention_end intervention_id={iv['id']} "
             f"outcome={'SUCCESS' if ok else 'FAIL'} reason={r} teleop_result={teleop_result}")
+    return ok, r
+
+
+def _hand_back_active_goal(nav, mon, mode_pub, iv, watcher, label, x, y, yaw):
+    """Return control to Nav2 in Condition D and drive the rest of the leg.
+    Returns the final status of the leg.
+    """
+    watcher.poll()
+    kept = watcher.result is None
+    mon.log(f"handback_goal intervention_id={iv['id']} state={'kept' if kept else 'resent'} "
+            f"nav_result={watcher.result or 'RUNNING'}")
+    mon.set_mode(mode_pub, 'auto')
+    if kept:
+        status, _ = _wait_for_goal(nav, mon, label + '_resume')
+        if status == 'SUCCEEDED':
+            return status
+        # Nav2 gave up on the old goal only after the hand-back. Send a new one,
+        # once. The robot is past the rock, so this is safe.
+        mon.log(f"goal_resent_after_handback intervention_id={iv['id']} old_status={status}")
+    else:
+        time.sleep(0.5)
+    status, _ = run_waypoint(nav, mon, label + '_resume', x, y, yaw)
+    return status
+
+
+def run_manual_loss(nav, mon, mode_pub, route, iv):
+    """Condition E: take over as in Condition B, then lose the operator beside
+    the rock. The arbitration node must stop the robot by itself. Returns
+    (ok, reason).
+    """
+    ok, r = _drive_to_takeover(nav, mon, route, iv)
+    if ok:
+        ok, r = _cancel_goal_for_takeover(nav, mon, iv)
+    if not ok:
+        return False, r
+
+    ok, r = True, ''
+    if not mon.set_mode(mode_pub, 'manual'):
+        ok, r = False, 'manual_mode_not_confirmed'
+    else:
+        ok, r = mon.start_teleop_until_silent(iv, ec.MANUAL_LOSS_PHASE, ec.MANUAL_LOSS_AFTER_S)
+    if ok:
+        mon.log('waiting for safety stop (odom debounce)')
+        deadline = time.time() + ec.MANUAL_LOSS_STOP_WAIT_S
+        while not mon.is_stopped() and mon._mode == 'manual' and time.time() < deadline:
+            time.sleep(0.02)
+        if mon._mode != 'manual':
+            ok, r = False, 'mode_changed_during_manual_loss'
+        elif mon.is_stopped():
+            mon.log('safety_stop_detected (odom debounced)')
+        else:
+            ok, r = False, 'no_safety_stop_observed'
+
+    # The measurement is over. Only now may the operator speak again. This also
+    # stops the robot if the timeout did not.
+    mon.log('post_measurement_end_silence_requested')
+    if not mon.end_teleop_silence() and ok:
+        ok, r = False, 'operator_did_not_end_silence'
+    mon.log(f"intervention_end intervention_id={iv['id']} "
+            f"outcome={'SUCCESS' if ok else 'FAIL'} reason={r}")
     return ok, r
 
 
@@ -853,7 +1037,8 @@ def _shutdown_teardown(mon_exec, mon_thread, nav, mon, mode_pub_node,
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--condition', required=True,
-                     choices=['reference', 'intervention', 'deadman'])
+                     choices=['reference', 'intervention', 'deadman',
+                              'active_goal', 'manual_loss'])
     ap.add_argument('--trial-id', required=True)
     ap.add_argument('--stop-after-waypoint', default=None, metavar='LABEL',
                      help='RUNTIME DIAGNOSTIC, TEMPORARY: run the named '
@@ -935,10 +1120,10 @@ def main():
                 outcome = 'SUCCESS' if home_ok else 'FAIL'
                 reason = home_reason
 
-        elif args.condition == 'intervention':
-            # Condition B: two takeovers in one trial, B1 in Corridor 1 and B2
-            # in Corridor 3, both while driving north. All other legs are
-            # driven as in Condition A. Legs are looked up by name, so changing
+        elif args.condition in ('intervention', 'active_goal'):
+            # Conditions B and D: two takeovers in one trial, B1 in Corridor 1
+            # and B2 in Corridor 3, both while driving north. All other legs
+            # are driven as in Condition A. Legs are looked up by name, so changing
             # the route cannot move a takeover to the wrong leg.
             prev_idx = 0
             for iv in ec.INTERVENTIONS:
@@ -947,7 +1132,8 @@ def main():
                 if not ok:
                     outcome, reason = 'FAIL', reason0
                     raise _StopTrial
-                ok, reason0 = run_intervention(nav, mon, mode_pub, route, iv)
+                ok, reason0 = run_intervention(nav, mon, mode_pub, route, iv,
+                                               keep_goal=args.condition == 'active_goal')
                 if not ok:
                     outcome, reason = 'FAIL', f"{iv['id']}_{reason0}"
                     raise _StopTrial
@@ -962,6 +1148,18 @@ def main():
             home_ok, home_reason = check_home(mon)
             outcome = 'SUCCESS' if home_ok else 'FAIL'
             reason = home_reason
+
+        elif args.condition == 'manual_loss':
+            # Condition E: the operator goes silent during the Corridor 1
+            # takeover. The trial ends at the measurement.
+            iv = ec.intervention_by_id(ec.MANUAL_LOSS_INTERVENTION_ID)
+            ok, reason0 = drive_plain_legs(
+                nav, mon, route, range(0, ec.route_index(route, iv['monitored_leg'])))
+            if ok:
+                ok, reason0 = run_manual_loss(nav, mon, mode_pub, route, iv)
+            outcome, reason = ('SUCCESS', '') if ok else ('FAIL', reason0)
+            if not ok:
+                raise _StopTrial
 
         elif args.condition == 'deadman':
             # Condition C: the command stream is cut while driving south along

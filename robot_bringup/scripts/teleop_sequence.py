@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-teleop_sequence: automated operator for the Condition B bypass.
+teleop_sequence: automated operator for the bypass in Conditions B, D and E.
 
 Publishes to /cmd_vel_teleop, the same input a person uses through
 keyboard_teleop.py, so arbitration_node cannot tell the two apart. It never
@@ -26,6 +26,17 @@ and only the x values differ. Phases:
   ADVANCE_TO_CENTRE drive until map x is within CENTRELINE_TOLERANCE_M of it
   REALIGN_NORTH     turn back to the original heading
   DONE              publish /teleop_sequence/done and go idle
+
+Losing the operator (Condition E). Two more keys make the node go silent
+partway through, as if the operator's link had failed:
+
+  start_bypass ... silence_phase=ADVANCE_CLEAR silence_after_s=2.0
+
+Once that phase has lasted that long, the node stops publishing. It sends no
+zero command and no further phases run. It reports the phase as SILENT and emits
+a manual_silence_start event. The message "end_silence" on the trigger topic
+makes it send one zero command, report 'done failure ... reason=silenced' and go
+idle.
 
 CENTRELINE_TOLERANCE_M (0.25 m) matches xy_goal_tolerance in nav2_params.yaml
 and leaves at least 1.4 m from the robot's centre to either ridge.
@@ -140,6 +151,12 @@ class TeleopSequence(Node):
         self._obstruction_y = ec.OBSTRUCTION_Y
         self._intervention_id = ec.INTERVENTIONS[1]['id']
 
+        # Condition E: where to go silent (None = never), and whether the node
+        # is silent now.
+        self._silence_phase = None
+        self._silence_after_s = 0.0
+        self._silent = False
+
         self.create_timer(1.0 / PUBLISH_RATE_HZ, self._tick)
         # Report IDLE at startup so that reset_trial.py can confirm this node
         # is running and not in the middle of a manoeuvre.
@@ -165,6 +182,10 @@ class TeleopSequence(Node):
 
     def _trigger_cb(self, msg: String):
         tokens = msg.data.strip().split()
+        if tokens and tokens[0] == 'end_silence':
+            if self._silent:
+                self._finish(success=False, failed_phase=self._phase, fail_reason='silenced')
+            return
         if not tokens or tokens[0] != 'start_bypass':
             return
         if self._phase is not None:
@@ -184,6 +205,11 @@ class TeleopSequence(Node):
         except ValueError:
             self.get_logger().warn(f'malformed trigger params {msg.data!r} — using defaults')
         self._intervention_id = kv.get('intervention_id', self._intervention_id)
+        self._silence_phase = kv.get('silence_phase')
+        try:
+            self._silence_after_s = float(kv.get('silence_after_s', 0.0))
+        except ValueError:
+            self._silence_after_s = 0.0
         self.get_logger().info(
             f'trigger: intervention_id={self._intervention_id} corridor_x={self._corridor_x} '
             f'bypass_offset_x={self._bypass_offset_x} obstruction_y={self._obstruction_y}')
@@ -240,6 +266,8 @@ class TeleopSequence(Node):
         phase and `fail_reason` gives the cause.
         """
         self._phase = None
+        self._silent = False
+        self._silence_phase = None
         self._publish_cmd(0.0, 0.0)
         if success:
             status = f'done success intervention_id={self._intervention_id}'
@@ -296,11 +324,23 @@ class TeleopSequence(Node):
             return True
         return False
 
+    def _go_silent(self):
+        """Stop publishing, without a final zero command (Condition E)."""
+        self._silent = True
+        self._emit_event(
+            f'manual_silence_start intervention_id={self._intervention_id} '
+            f'phase={self._phase} t_sim={self._now():.4f} {self._diag_fields()}')
+        self._publish_phase('SILENT')
+        self.get_logger().info('teleop_sequence is now silent')
+
     def _tick(self):
-        if self._phase is None:
+        if self._phase is None or self._silent:
             return
 
         self._refresh_map_pose()
+        if self._phase == self._silence_phase and self._elapsed() >= self._silence_after_s:
+            self._go_silent()
+            return
         if not self._have_odom or not self._have_map_pose:
             self._publish_cmd(0.0, 0.0)
             return
