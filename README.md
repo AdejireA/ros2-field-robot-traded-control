@@ -139,8 +139,8 @@ release.
 
 ### Follow-up conditions
 
-These two were added after the 60 trials. They have not been run yet, so there
-are no results for them here.
+These two were added after the 60 trials and run on 31 December 2026, with 20
+accepted trials each.
 
 | Condition | Script name | What happens |
 |---|---|---|
@@ -151,6 +151,27 @@ The arbitration node now has a manual timeout, set by the `manual_timeout`
 parameter (0.5 s, 0 = off). It also discards a leftover manual command at the
 start of each takeover. `experiment.launch.py` turns the timeout off by default,
 as it was for A, B and C. The batch script turns it on for E only.
+
+| Measure | Result |
+|---|---|
+| D: Nav2 commands issued during manual control, 40 takeovers | 27,697, none forwarded |
+| D: manual request to rest | 0.024 ± 0.006 s |
+| D: autonomy request to first Nav2 command | 0.030 ± 0.016 s |
+| D: mission time | 429.29 ± 2.84 s |
+| E: last manual command to zero command | 0.546 ± 0.016 s |
+| E: last manual command to rest | 0.568 ± 0.018 s |
+| E: distance after the last manual command (odometry) | 0.098 ± 0.003 m |
+
+Five attempts were rejected and repeated. In two the navigation software did not
+finish starting, and in two the computer lost its network connection. The fifth,
+in D, was a failure of the bypass itself: `teleop_sequence` ran out of time about
+3 cm short of its target. Counting it, 20 of 21 missions in D succeeded.
+
+One row per accepted trial is in
+[`results/followup/trial_summary.csv`](results/followup/trial_summary.csv). The
+raw recordings, including the rejected attempts, are in the
+[`raw-data-followup`](https://github.com/AdejireA/ros2-field-robot-traded-control/releases/tag/raw-data-followup)
+release.
 
 ### Run it
 
